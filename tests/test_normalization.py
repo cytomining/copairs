@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from copairs.map import normalization
 from copairs.map.normalization import expected_ap, normalize_ap
 
 
@@ -117,6 +118,34 @@ def test_normalize_ap_column_counts(backend):
     )
 
 
+@pytest.mark.parametrize("backend", ["numpy", "numba"])
+def test_normalize_ap_reuses_repeated_counts(backend, monkeypatch):
+    """Distinct count pairs reproduce the row-by-row baselines in input order."""
+    if backend == "numba":
+        pytest.importorskip("numba", reason="Numba optional extra is unavailable")
+    ap = np.array([0.6, 0.1, 0.7, 0.5, 0.8, 0.0, 1.0])
+    M = np.array([3, 1, 3, 2, 1, 0, 3])
+    N = np.array([7, 9, 7, 8, 9, 10, 0])
+    counts = [(int(m), int(n)) for m, n in zip(M, N)]
+    baseline = np.array([expected_ap(m, n) for m, n in counts])
+    expected = np.clip((ap - baseline) / np.maximum(1 - baseline, 1e-10), -1, 1)
+
+    calls = []
+
+    def record(m, n):
+        calls.append((m, n))
+        return expected_ap(m, n)
+
+    monkeypatch.setattr(normalization, "expected_ap", record)
+    if backend == "numpy":
+        got = normalize_ap(ap, M, N)
+        assert sorted(calls) == sorted(set(counts))
+    else:
+        got = normalize_ap(ap, M, N, backend=backend)
+        assert calls == []
+    np.testing.assert_array_equal(got, expected)
+
+
 def test_normalize_ap_edge_cases():
     """Test edge cases in normalization."""
     from copairs.map.normalization import normalize_ap
@@ -175,6 +204,10 @@ def test_expected_ap_array_bitwise():
     scalar = np.array([expected_ap(int(m), int(n)) for m, n in zip(M, N)])
     np.testing.assert_array_equal(
         fastap.expected_ap_array(M, N).view(np.uint64), scalar.view(np.uint64)
+    )
+    np.testing.assert_array_equal(
+        fastap.expected_ap_array(np.array([[1, 3]]), np.array([5])),
+        [expected_ap(1, 5), expected_ap(3, 5)],
     )
     with pytest.raises(ValueError):
         fastap.expected_ap_array(np.array([-1]), np.array([3]))
