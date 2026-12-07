@@ -1,21 +1,24 @@
 """Functions to compute mAP with multilabel support."""
 
 import logging
-from typing import List
+from typing import List, Literal
 from functools import partial
 
 import numpy as np
 import pandas as pd
 
 from copairs import compute
-from copairs.matching import UnpairedException, find_pairs_multilabel
+from copairs._backend import backend_module
+from copairs.matching import (
+    UnpairedException,
+    _unique_pairs,
+    _multilabel_matcher,
+    find_pairs_multilabel,
+)
 
 from .filter import flatten_str_list, evaluate_and_filter, validate_pipeline_input
 from .normalization import normalize_ap
-from .average_precision import (
-    attach_pairs,
-    _FeatureSimilarity,
-)
+from .average_precision import attach_pairs, similarity_fns
 
 logger = logging.getLogger("copairs")
 
@@ -90,6 +93,7 @@ def average_precision(
     distance="cosine",
     progress_bar: bool = True,
     return_pairs: bool = False,
+    backend: Literal["numpy", "numba"] = "numpy",
 ) -> pd.DataFrame:
     """
     Compute average precision with multilabel support.
@@ -122,75 +126,117 @@ def average_precision(
     counts per component, keeping other labels fixed. Its exchangeability
     assumption is distinct from the single-label reference-block model.
 
+    Parameters
+    ----------
+    backend : {"numpy", "numba"}
+        As in :func:`copairs.map.average_precision`. ``"numba"`` also matches
+        pairs through an inverted label index (see
+        :func:`copairs.matching.find_pairs_multilabel`) and computes every
+        label's APs in one parallel kernel instead of a loop over labels.
+        As there, ``batch_size`` and ``progress_bar`` apply only to
+        distances without a kernel.
+
     See Also
     --------
     copairs.map.average_precision : Average precision without multilabel support.
     """
+    fastap = backend_module(backend)
+
     columns = flatten_str_list(pos_sameby, pos_diffby, neg_sameby, neg_diffby)
     meta, columns = evaluate_and_filter(meta, columns)
     validate_pipeline_input(meta, feats, columns)
-    distance_fn = compute.get_similarity_fn(distance, progress_bar=progress_bar)
+    distance_fn, similarity = similarity_fns(
+        fastap, backend, feats, distance, batch_size, progress_bar
+    )
     # Critical!, otherwise the indexing wont work
     meta = meta.reset_index(drop=True).copy()
 
     logger.info("Indexing metadata...")
 
+    # One label index, under Numba, for both positive and negative pairs
+    find_pairs = _multilabel_matcher(meta, multilabel_col, fastap)
+
     logger.info("Finding positive pairs...")
-    pos_pairs, keys, pos_counts = find_pairs_multilabel(
-        meta, sameby=pos_sameby, diffby=pos_diffby, multilabel_col=multilabel_col
-    )
+    pos_pairs, keys, pos_counts = find_pairs(pos_sameby, pos_diffby)
     if len(pos_pairs) == 0:
         raise UnpairedException("Unable to find positive pairs.")
 
     logger.info("Finding negative pairs...")
-    neg_pairs = find_pairs_multilabel(
-        meta, sameby=neg_sameby, diffby=neg_diffby, multilabel_col=multilabel_col
-    )
+    neg_pairs = find_pairs(neg_sameby, neg_diffby)
+    del find_pairs  # Release the shared label index after matching.
     if len(neg_pairs) == 0:
         raise UnpairedException("Unable to find any negative pairs.")
 
     logger.info("Dropping dups in negative pairs...")
-    neg_pairs = np.unique(neg_pairs, axis=0)
+    neg_pairs = _unique_pairs(neg_pairs)
 
     logger.info("Computing positive similarities...")
     pos_sims = distance_fn(feats, pos_pairs, batch_size)
 
     logger.info("Computing negative similarities...")
     neg_sims = distance_fn(feats, neg_pairs, batch_size)
+    del distance_fn  # Release the kernel's feature copy before AP scoring.
 
-    logger.info("Computing AP per label...")
-    negs_for = _create_neg_query_solver(neg_pairs, neg_sims, len(meta))
-    ap_scores_list, null_confs_list, ix_list = _build_rank_lists_multi(
-        pos_pairs, pos_sims, pos_counts, negs_for
-    )
-
-    logger.info("Creating result DataFrame...")
-    results = []
-    "Here the positive pairs are per-item inside multilabel_col"
-    # TODO Check if multi-label key is necessary
-    for i, key in enumerate(keys):
-        # Compute normalized AP for this label group
-        M = null_confs_list[i][:, 0]  # n_pos_pairs
-        L = null_confs_list[i][:, 1]  # n_total_pairs
-        N = L - M  # n_neg_pairs
-        normalized_scores = normalize_ap(ap_scores_list[i], M, N)
-
-        result = pd.DataFrame(
+    if fastap is not None:
+        logger.info("Computing AP per label...")
+        label, ix, ap, num_pos, total = fastap.multilabel.multilabel_ap(
+            pos_pairs, pos_sims, pos_counts, neg_pairs, neg_sims, len(meta)
+        )
+        # The per-label frames below broadcast each key: NumPy keys keep their
+        # dtype, strings make a str column (from a list, not an object array).
+        label_values = np.asarray(keys)[label]
+        if label_values.dtype == object:
+            label_values = label_values.tolist()
+        results = pd.DataFrame(
             {
-                "average_precision": ap_scores_list[i],
-                "normalized_average_precision": normalized_scores,
-                "n_pos_pairs": null_confs_list[i][:, 0],
-                "n_total_pairs": null_confs_list[i][:, 1],
-                "ix": ix_list[i],
-                multilabel_col: key,
+                "average_precision": ap,
+                "normalized_average_precision": normalize_ap(
+                    ap, num_pos, total - num_pos, backend=backend
+                ),
+                "n_pos_pairs": num_pos,
+                "n_total_pairs": total,
+                "ix": ix,
+                multilabel_col: label_values,
             }
         )
-        results.append(result)
-    results = pd.concat(results).reset_index(drop=True)
+        row_key = label.astype(np.int32)
+    else:
+        logger.info("Computing AP per label...")
+        negs_for = _create_neg_query_solver(neg_pairs, neg_sims, len(meta))
+        ap_scores_list, null_confs_list, ix_list = _build_rank_lists_multi(
+            pos_pairs, pos_sims, pos_counts, negs_for
+        )
+
+        logger.info("Creating result DataFrame...")
+        results = []
+        "Here the positive pairs are per-item inside multilabel_col"
+        # TODO Check if multi-label key is necessary
+        for i, key in enumerate(keys):
+            # Compute normalized AP for this label group
+            M = null_confs_list[i][:, 0]  # n_pos_pairs
+            L = null_confs_list[i][:, 1]  # n_total_pairs
+            N = L - M  # n_neg_pairs
+            normalized_scores = normalize_ap(ap_scores_list[i], M, N)
+
+            result = pd.DataFrame(
+                {
+                    "average_precision": ap_scores_list[i],
+                    "normalized_average_precision": normalized_scores,
+                    "n_pos_pairs": null_confs_list[i][:, 0],
+                    "n_total_pairs": null_confs_list[i][:, 1],
+                    "ix": ix_list[i],
+                    multilabel_col: key,
+                }
+            )
+            results.append(result)
+        results = pd.concat(results).reset_index(drop=True)
+        row_key = np.repeat(
+            np.arange(len(keys), dtype=np.int32), list(map(len, ix_list))
+        )
     # The merged frame keeps these rows' positions as its index, so row i of
-    # the AP frame is profile ix[i] for label keys[row_key[i]].
+    # the AP frame is profile ix[i] for label keys[row_key[i]]: rows are
+    # ordered by label and then profile under either backend.
     profile = results["ix"].to_numpy().astype(np.int64)
-    row_key = np.repeat(np.arange(len(keys), dtype=np.int32), list(map(len, ix_list)))
     pos_rows = _row_pairs(pos_pairs, pos_counts, profile, row_key)
     lone = None
     sameby, other = _columns(neg_sameby), _columns(neg_diffby)
@@ -211,7 +257,7 @@ def average_precision(
     pairs = {
         "pos": pos_rows,
         "neg": np.asarray(neg_pairs),
-        "similarity": _FeatureSimilarity(feats, distance, batch_size),
+        "similarity": similarity,
         "profile": profile,
         "row_key": row_key,
         "label_col": multilabel_col,

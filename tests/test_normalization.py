@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from copairs.map import normalization
 from copairs.map.normalization import expected_ap, normalize_ap
 
 
@@ -103,6 +104,48 @@ def test_normalize_ap_vectorized():
     assert np.isscalar(single_norm)
 
 
+@pytest.mark.parametrize("backend", ["numpy", "numba"])
+def test_normalize_ap_column_counts(backend):
+    """Each count array may hold a scalar per row in a column vector."""
+    if backend == "numba":
+        pytest.importorskip("numba", reason="Numba optional extra is unavailable")
+    ap = np.array([[0.5, 0.7], [0.6, 0.8]])
+    M = np.array([1, 2])
+    N = np.array([4])
+    expected = normalize_ap(ap, M, N, backend="numpy")
+    np.testing.assert_array_equal(
+        normalize_ap(ap, M[:, None], N[:, None], backend=backend), expected
+    )
+
+
+@pytest.mark.parametrize("backend", ["numpy", "numba"])
+def test_normalize_ap_reuses_repeated_counts(backend, monkeypatch):
+    """Distinct count pairs reproduce the row-by-row baselines in input order."""
+    if backend == "numba":
+        pytest.importorskip("numba", reason="Numba optional extra is unavailable")
+    ap = np.array([0.6, 0.1, 0.7, 0.5, 0.8, 0.0, 1.0])
+    M = np.array([3, 1, 3, 2, 1, 0, 3])
+    N = np.array([7, 9, 7, 8, 9, 10, 0])
+    counts = [(int(m), int(n)) for m, n in zip(M, N)]
+    baseline = np.array([expected_ap(m, n) for m, n in counts])
+    expected = np.clip((ap - baseline) / np.maximum(1 - baseline, 1e-10), -1, 1)
+
+    calls = []
+
+    def record(m, n):
+        calls.append((m, n))
+        return expected_ap(m, n)
+
+    monkeypatch.setattr(normalization, "expected_ap", record)
+    if backend == "numpy":
+        got = normalize_ap(ap, M, N)
+        assert sorted(calls) == sorted(set(counts))
+    else:
+        got = normalize_ap(ap, M, N, backend=backend)
+        assert calls == []
+    np.testing.assert_array_equal(got, expected)
+
+
 def test_normalize_ap_edge_cases():
     """Test edge cases in normalization."""
     from copairs.map.normalization import normalize_ap
@@ -145,3 +188,69 @@ def test_normalization_interpretability():
 
     assert normalized[0] < 0, "AP=0 should give negative normalized score"
     assert normalized[-1] > 0.99, "AP=1 should give normalized score near 1"
+
+
+def test_expected_ap_array_bitwise():
+    """The vectorized expected AP equals the scalar formula bit for bit."""
+    pytest.importorskip("numba", reason="Numba optional extra is unavailable")
+    from copairs import fastap
+
+    rng = np.random.default_rng(3)
+    M = rng.integers(0, 40, size=2000)
+    N = rng.integers(0, 2000, size=2000)
+    M[:4], N[:4] = [1, 0, 1, 5], [0, 1, 4, 0]
+    keep = M + N >= 1
+    M, N = M[keep], N[keep]
+    scalar = np.array([expected_ap(int(m), int(n)) for m, n in zip(M, N)])
+    np.testing.assert_array_equal(
+        fastap.expected_ap_array(M, N).view(np.uint64), scalar.view(np.uint64)
+    )
+    np.testing.assert_array_equal(
+        fastap.expected_ap_array(np.array([[1, 3]]), np.array([5])),
+        [expected_ap(1, 5), expected_ap(3, 5)],
+    )
+    with pytest.raises(ValueError):
+        fastap.expected_ap_array(np.array([-1]), np.array([3]))
+    with pytest.raises(ValueError, match="2\\*\\*32"):  # beyond the packed (M, L) keys
+        fastap.expected_ap_array(np.array([1]), np.array([2**32]))
+
+
+def test_expected_ap_array_exact_cases_skip_harmonics(monkeypatch):
+    """Configurations without positives or without negatives need no H_L.
+
+    Their expectations are exactly 0 and 1, so no harmonic table or sum runs,
+    however long the rank list.
+    """
+    pytest.importorskip("numba", reason="Numba optional extra is unavailable")
+    from copairs import fastap
+    from copairs.map import normalization as map_normalization
+
+    def no_harmonics(*args):
+        raise AssertionError("harmonic numbers computed")
+
+    monkeypatch.setattr(fastap.normalization, "_harmonic_table", no_harmonics)
+    monkeypatch.setattr(map_normalization, "harmonic_number", no_harmonics)
+    M = np.array([10**9, 0, 1, 0, 2**24])
+    N = np.array([0, 10**9, 0, 1, 0])
+    np.testing.assert_array_equal(fastap.expected_ap_array(M, N), [1, 0, 1, 0, 1])
+
+
+@pytest.mark.parametrize(
+    "ap,M,N",
+    [
+        (0.5, 3, 10),
+        (np.linspace(0, 1, 7), np.arange(1, 8), np.arange(7) * 5),
+        (np.linspace(0, 1, 7), 4, 9),
+        (np.linspace(0, 1, 6).reshape(3, 2), np.array([1, 2, 3]), 8),
+        (np.zeros(0), np.zeros(0, dtype=int), np.zeros(0, dtype=int)),
+    ],
+)
+def test_normalize_ap_numba_backend_bitwise(ap, M, N):
+    """normalize_ap gives the same bits with either backend."""
+    pytest.importorskip("numba", reason="Numba optional extra is unavailable")
+    expected = normalize_ap(ap, M, N, backend="numpy")
+    got = normalize_ap(ap, M, N, backend="numba")
+    assert type(got) is type(expected)
+    np.testing.assert_array_equal(
+        np.asarray(got).view(np.uint64), np.asarray(expected).view(np.uint64)
+    )
