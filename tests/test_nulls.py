@@ -396,7 +396,7 @@ def test_backend_validation():
         backend.check_backend(name)
 
 
-@pytest.mark.parametrize("statistic", ["ap", "copied_map"])
+@pytest.mark.parametrize("statistic", ["ap", "copied_map", "copied_map_column"])
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_pvalues_preserve_missing_observations(statistic, backend):
     """A missing observation stays missing and does not affect finite p-values."""
@@ -407,6 +407,8 @@ def test_pvalues_preserve_missing_observations(statistic, backend):
         conf_ix = np.zeros(n, dtype=np.int64)
         if statistic == "ap":
             return nulls.ap_pvalues(scores, conf_ix, confs, 999, 1, backend=engine)
+        if statistic == "copied_map_column":
+            scores = scores[:, None]
         return nulls.map_pvalues(
             scores, np.arange(n + 1), conf_ix, np.ones(n, dtype=np.int64),
             confs, 999, 1, backend=engine,

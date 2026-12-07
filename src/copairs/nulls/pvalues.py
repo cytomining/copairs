@@ -192,6 +192,8 @@ def map_pvalues(
         raise ValueError(
             f"{len(map_scores)} mAP scores but {len(ptr) - 1} groups in ptr"
         )
+    # Each group supplies one score, including when passed as a column vector.
+    map_scores = np.asarray(map_scores).reshape(len(map_scores))
     thr, conf_ix, null_size, backend, plan = _prepare(
         map_scores, conf_ix, confs, null_size, seed, backend, max_workers
     )
