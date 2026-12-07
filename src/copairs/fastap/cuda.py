@@ -223,6 +223,13 @@ def _pair_sims(sims, pairs, given):
     return ranking.pair_sims(sims, pairs, cp if _cuda.is_device_array(sims) else np)
 
 
+def _held_pairs(sims, pairs):
+    """Return the checked pairs of :class:`DeviceSims` made for ``pairs``, else ``pairs``."""
+    if isinstance(sims, DeviceSims) and sims.source is pairs:
+        return sims.pairs
+    return pairs
+
+
 def _chunk_sims(sims, start: int, device_pairs):
     """Float32 similarities of ``device_pairs``, starting at ``start``, on the GPU."""
     if isinstance(sims, DeviceSims):
@@ -249,7 +256,10 @@ def ap_from_pairs(
     on Numba, where ``budget_bytes`` bounds its histograms.
     """
     given = pos_pairs, neg_pairs
-    pos_pairs, neg_pairs, n = ranking.checked_pairs(pos_pairs, neg_pairs, n)
+    # Check the contiguous copies DeviceSims hold, rather than copy them again.
+    pos_pairs, neg_pairs, n = ranking.checked_pairs(
+        _held_pairs(pos_sims, pos_pairs), _held_pairs(neg_sims, neg_pairs), n
+    )
     pos_sims = _pair_sims(pos_sims, pos_pairs, given[0])
     neg_sims = _pair_sims(neg_sims, neg_pairs, given[1])
     if n >= 2**32:
@@ -373,15 +383,16 @@ def draw_aps(x: np.ndarray, idx: np.ndarray, k: int, budget_bytes: int) -> np.nd
     m = width - k
     per_draw = draws._bytes_per_draw(k, m, x.shape[1])
     resident = x.nbytes <= min(budget_bytes // 2, budget_bytes - per_draw)
-    rows_of = cp.asarray(x) if resident else x
-    budget_bytes -= x.nbytes if resident else 0
+    if resident:
+        x_gpu = cp.asarray(x)
+        budget_bytes -= x.nbytes
     out = np.empty((n_draws, k), dtype=np.float64)
     kernel = _kernel("draw_ap")
     threads = 128 if k + m >= 128 else 32
     step = draws._chunk(n_draws, k, m, x.shape[1], budget_bytes)
     for start in range(0, n_draws, step):
         chunk = idx[start : start + step]
-        rows = rows_of[cp.asarray(chunk)] if resident else cp.asarray(x[chunk])
+        rows = x_gpu[cp.asarray(chunk)] if resident else cp.asarray(x[chunk])
         sims = cp.ascontiguousarray(cp.matmul(rows[:, :k], rows.transpose(0, 2, 1)))
         del rows
         n_rows = len(chunk) * k

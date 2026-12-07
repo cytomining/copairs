@@ -15,6 +15,8 @@ from typing import NamedTuple
 import cupy as cp
 import numpy as np
 
+from copairs._backend import _caller_level
+
 # Without FMA contraction, kernels round every operation as the CPU code they
 # mirror does; a kernel that may fuse a multiply-add asks for it with fma().
 OPTIONS = ("--fmad=false", "-std=c++14")
@@ -75,7 +77,7 @@ def usable() -> bool:
             f"a CUDA device is visible, but {probe.reason}; the CUDA backend "
             "is unavailable",
             RuntimeWarning,
-            stacklevel=4,  # usable < _cuda_usable < available_backends < caller
+            stacklevel=_caller_level(),
         )
     return probe.reason is None
 
@@ -142,8 +144,8 @@ def _probe(pid: int) -> _Probe:
 
 @functools.cache
 def _compiled(source: str, device_id: int):
-    with cp.cuda.Device(device_id):
-        return cp.RawModule(code=source, options=OPTIONS)
+    # Keyed on the device, which _function makes current.
+    return cp.RawModule(code=source, options=OPTIONS)
 
 
 @functools.cache
