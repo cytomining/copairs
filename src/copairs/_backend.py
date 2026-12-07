@@ -73,40 +73,47 @@ def step_backend(step: str, backend: str) -> str:
     return "numba"
 
 
-def kernels(step: str, backend: str) -> ModuleType | None:
+def kernels(
+    step: str, backend: str, *, device_id: int | None = None
+) -> ModuleType | None:
     """Return ``step``'s kernels for ``backend``, or None where it runs on NumPy.
 
     Imports the module :func:`step_backend` picks on first use. GPU kernels
     first check for a usable GPU: a RuntimeError naming the extra without
     one (:func:`copairs._cuda.require`). A missing package names the extra
     of ``backend``, so ``"cuda"`` names the gpu extra for its Numba steps too.
+    The CUDA check uses ``device_id`` when given, or the current device.
     """
     runs_on = step_backend(step, backend)
     if runs_on == "numpy":
         return None
     if runs_on == "cuda":
-        import_backend(_CUDA, "cuda").require()
+        runtime = import_backend(_CUDA, "cuda")
+        if device_id is None:
+            runtime.require()
+        else:
+            runtime.require(device_id)
     return import_backend(_KERNELS[step][runs_on], backend)
 
 
-def backend_module(backend: str) -> ModuleType | None:
+def backend_module(backend: str, *, device_id: int | None = None) -> ModuleType | None:
     """Return the AP stage's kernels for ``backend``: None for ``"numpy"``.
 
     :mod:`copairs.fastap` for ``"numba"``, :mod:`copairs.fastap.cuda` for
     ``"cuda"`` (see :func:`kernels`).
     """
-    return kernels("ap", backend)
+    return kernels("ap", backend, device_id=device_id)
 
 
 def available_backends() -> list[str]:
     """Backends usable in this environment, fastest first.
 
-    CUDA is listed when CuPy imports and compiles kernels for a visible GPU,
+    CUDA is listed when CuPy imports and compiles kernels for the current GPU,
     Numba when the Numba backend imports. An installed Numba or CuPy that
     fails to import is left out with a warning naming the error, once, as is
     a GPU whose kernels fail to compile; a machine without a GPU or driver
-    just has no CUDA backend. The check runs once per process. ``"auto"``
-    picks among the CPU backends only (see
+    just has no CUDA backend. We check CUDA compilation once per device in each
+    process. ``"auto"`` picks among the CPU backends only (see
     :func:`copairs.nulls.resolve_backend`).
     """
     backends = cpu_backends()

@@ -115,7 +115,7 @@ class _FeatureSimilarity:
             return self._kernel_sims(backend_module("numba"), pairs)
         if self.kernel_backend == "cuda":
             # Check for a fork before touching the CUDA runtime.
-            kernels = backend_module("cuda")
+            kernels = backend_module("cuda", device_id=self._device_id)
             with kernels.cp.cuda.Device(self._device_id):
                 return launch(self._kernel_sims, kernels, pairs)
         pairs = np.asarray(pairs)

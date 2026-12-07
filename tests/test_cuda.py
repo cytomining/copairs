@@ -27,6 +27,7 @@ from tests.helpers import (
 )
 from tests.markers import GPU, HAS_NUMBA, needs_gpu, needs_cupy
 from copairs.map.normalization import normalize_ap
+from copairs.map.average_precision import _FeatureSimilarity
 
 CONFS = np.array(
     [[1, 1], [1, 7], [2, 2], [3, 10], [5, 20], [9, 49], [40, 45], [99, 1099], [3, 1000]]
@@ -274,7 +275,7 @@ def test_import_does_not_load_cupy():
 
 @pytest.fixture
 def cuda_runtime(monkeypatch):
-    """Yield :mod:`copairs._cuda` with fresh caches (probe, kernels), cleared afterwards."""
+    """Isolate CUDA caches and emulate current-device selection."""
     from copairs import _cuda
 
     caches = [f for f in vars(_cuda).values() if hasattr(f, "cache_clear")]
@@ -282,10 +283,92 @@ def cuda_runtime(monkeypatch):
         cache.cache_clear()
     monkeypatch.setattr(_cuda, "_initialised_in", None)
     monkeypatch.setattr(_cuda, "_reported", set())
+    current_device = 0
+
+    class Device:
+        def __init__(self, device_id=None):
+            self.id = current_device if device_id is None else device_id
+
+        def __enter__(self):
+            nonlocal current_device
+            self.previous = current_device
+            current_device = self.id
+            return self
+
+        def __exit__(self, *exc):
+            nonlocal current_device
+            current_device = self.previous
+            return False
+
+    monkeypatch.setattr(_cuda.cp.cuda, "Device", Device)
     yield _cuda
     monkeypatch.undo()
     for cache in caches:
         cache.cache_clear()
+
+
+@pytest.fixture
+def mixed_cuda_devices(cuda_runtime, monkeypatch):
+    """Emulate a failed compiler probe on device 0 and success on device 1."""
+    runtime = cuda_runtime
+    compiled = []
+
+    def compile_probe():
+        device_id = runtime.cp.cuda.Device().id
+        compiled.append(device_id)
+        if device_id == 0:
+            raise RuntimeError("cannot compile on device 0")
+
+    monkeypatch.setattr(runtime.cp.cuda.runtime, "getDeviceCount", lambda: 2)
+    monkeypatch.setattr(
+        runtime.cp,
+        "RawKernel",
+        lambda *args, **kwargs: types.SimpleNamespace(compile=compile_probe),
+    )
+    return runtime, compiled
+
+
+@needs_cupy
+def test_cuda_probe_follows_the_current_device(mixed_cuda_devices):
+    """A failed compile on one device does not hide a working device."""
+    runtime, compiled = mixed_cuda_devices
+    with pytest.warns(RuntimeWarning, match="cannot compile on device 0"):
+        assert "cuda" not in nulls.available_backends()
+    with runtime.cp.cuda.Device(1):
+        assert "cuda" in nulls.available_backends()
+        runtime.require()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert "cuda" not in nulls.available_backends()
+        with pytest.raises(RuntimeError, match="cannot compile on device 0"):
+            runtime.require()
+    assert compiled == [0, 1]
+
+
+@needs_cupy
+def test_cuda_recompute_probes_only_the_pinned_device(mixed_cuda_devices, monkeypatch):
+    """AP recomputation can use a working device from a different calling device."""
+    runtime, compiled = mixed_cuda_devices
+
+    def similarity(pairs):
+        assert runtime.cp.cuda.Device().id == 1
+        return np.full(len(pairs), 0.5)
+
+    import_backend = _backend.import_backend
+
+    def stub_ap_kernels(module, backend):
+        if module == "copairs.fastap.cuda":
+            return types.SimpleNamespace(
+                cp=runtime.cp, pair_similarity=lambda *args: similarity
+            )
+        return import_backend(module, backend)
+
+    monkeypatch.setattr(_backend, "import_backend", stub_ap_kernels)
+    recompute = _FeatureSimilarity(np.eye(2), "cosine", 10, "cuda", 1)
+    assert runtime.cp.cuda.Device().id == 0
+    np.testing.assert_array_equal(recompute(np.array([[0, 1]])), [0.5])
+    assert runtime.cp.cuda.Device().id == 0
+    assert compiled == [1]
 
 
 @needs_cupy
@@ -304,7 +387,7 @@ def test_cuda_unavailable_when_kernels_cannot_compile(cuda_runtime, monkeypatch)
         assert "cuda" not in nulls.available_backends()
     assert [w.filename for w in seen] == [__file__]  # the warning points here
     with warnings.catch_warnings():
-        warnings.simplefilter("error")  # probed once per process: no second warning
+        warnings.simplefilter("error")  # no second warning for this device
         assert nulls.resolve_backend("auto") != "cuda"
         with pytest.raises(RuntimeError, match=r"fail to compile.*copairs\[gpu\]"):
             nulls.ap_nulls(CONFS, 4, seed=0, backend="cuda")
@@ -332,11 +415,7 @@ def test_cuda_compile_failure_reported_once(cuda_runtime, monkeypatch):
 
 @needs_cupy
 def test_cuda_probed_once_per_process(cuda_runtime, monkeypatch):
-    """The probe runs once per process, and again in a forked child (new pid).
-
-    A child forked after its parent initialised CUDA cannot use it, so it
-    must not inherit the parent's answer.
-    """
+    """Check device visibility once in each process that can use the runtime."""
     calls = []
 
     def device_count():
@@ -376,15 +455,18 @@ def test_forked_child_does_not_call_cuda(cuda_runtime, monkeypatch):
     assert cuda_runtime.usable()
 
     def fails(*args, **kwargs):
-        raise RuntimeError("CUDA_ERROR_NOT_INITIALIZED: initialization error")
+        pytest.fail("forked child accessed CUDA")
 
     pid[0] = 101
     monkeypatch.setattr(cuda_runtime.cp, "RawKernel", fails)
+    monkeypatch.setattr(cuda_runtime.cp.cuda, "Device", fails)
+    monkeypatch.setattr(cuda_runtime.cp.cuda.runtime, "getDeviceCount", fails)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert not cuda_runtime.usable()
-        with pytest.raises(RuntimeError, match="forked from process 100"):
-            cuda_runtime.require()
+        for device_id in (None, 1):
+            with pytest.raises(RuntimeError, match="forked from process 100"):
+                cuda_runtime.require(device_id)
 
 
 @pytest.fixture

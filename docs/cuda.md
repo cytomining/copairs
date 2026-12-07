@@ -12,8 +12,9 @@ CUDA libraries from a CUDA 12 toolkit or from
 `pip install 'cupy-cuda12x[ctk]'`. copairs compiles its kernels at runtime
 with NVRTC and uses cuBLAS for batched AP draws.
 
-Call `copairs.nulls.available_backends()` to check for `"cuda"`. An explicit
-CUDA operation reports missing dependencies or an unavailable device.
+Call `copairs.nulls.available_backends()` to check for `"cuda"` on the current
+CUDA device. An explicit CUDA operation reports missing dependencies or an
+unavailable device.
 Use the multiprocessing `spawn` start method when workers need CUDA after
 the parent has initialized it.
 

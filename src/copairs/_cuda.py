@@ -59,87 +59,102 @@ _INSTALL = "pip install 'copairs[gpu]'"
 
 
 def usable() -> bool:
-    """Whether CuPy sees a CUDA device and can compile kernels for it.
+    """Whether CuPy can compile kernels for the current CUDA device.
 
-    Probed once per process. A child forked after its parent's probe found a
-    device (initialising CUDA) cannot use CUDA, so it reports no usable GPU
-    without calling CUDA, where a kernel load would fail as a compile failure.
-    A visible GPU whose kernels fail to compile is a misconfiguration: the
-    first call warns, at the caller of
-    :func:`copairs.nulls.available_backends`, unless :func:`require` has
-    raised for it already.
+    Warn once per device on a failed compile unless :func:`require` already
+    reported that failure. In a child forked after CUDA was initialized,
+    return False without calling the CUDA runtime.
     """
     pid = os.getpid()
     probe = _probe(pid)
-    if probe.broken and pid not in _reported:
-        _reported.add(pid)
-        warnings.warn(
-            f"a CUDA device is visible, but {probe.reason}; the CUDA backend "
-            "is unavailable",
-            RuntimeWarning,
-            stacklevel=_caller_level(),
-        )
+    if probe.reason is not None and probe.device_id is not None:
+        key = (pid, probe.device_id)
+        if key not in _reported:
+            _reported.add(key)
+            warnings.warn(
+                f"a CUDA device is visible, but {probe.reason}; the CUDA backend "
+                "is unavailable",
+                RuntimeWarning,
+                stacklevel=_caller_level(),
+            )
     return probe.reason is None
 
 
-def require() -> None:
-    """Raise RuntimeError, naming the extra, unless :func:`usable`."""
+def require(device_id: int | None = None) -> None:
+    """Raise RuntimeError unless CUDA works on the given or current device."""
     pid = os.getpid()
-    reason = _probe(pid).reason
-    if reason is not None:
-        _reported.add(pid)
+    probe = _probe(pid, device_id)
+    if probe.reason is not None:
+        if probe.device_id is not None:
+            _reported.add((pid, probe.device_id))
         raise RuntimeError(
             f"backend='cuda' needs a CUDA GPU that CuPy can compile kernels "
-            f"for, and found none ({reason}). Install the GPU extra with "
+            f"for, and found none ({probe.reason}). Install the GPU extra with "
             f"`{_INSTALL}` on a machine with a CUDA 12 driver, plus NVRTC (a "
             "CUDA Toolkit, or `pip install 'cupy-cuda12x[ctk]'`)."
         )
 
 
 class _Probe(NamedTuple):
-    """Outcome of the CUDA probe in one process.
-
-    ``reason`` says why the backend is unusable (None when it is usable),
-    ``broken`` whether a visible GPU's kernels fail to compile.
-    """
+    """CUDA probe outcome, with a device ID when compilation was attempted."""
 
     reason: str | None = None
-    broken: bool = False
+    device_id: int | None = None
 
 
 # The process whose probe found a CUDA device, which initialises CUDA there.
 _initialised_in: int | None = None
-# Processes told that their visible GPU's kernels fail to compile.
-_reported: set[int] = set()
+# Process and device pairs whose compile failure has been reported.
+_reported: set[tuple[int, int]] = set()
+
+
+def _probe(pid: int, device_id: int | None = None) -> _Probe:
+    """Check the process before looking up or probing a device."""
+    if _initialised_in not in (None, pid):
+        return _Probe(f"forked from process {_initialised_in}, which initialised CUDA")
+    reason = _device_error(pid)
+    if reason is not None:
+        return _Probe(reason)
+    if device_id is None:
+        try:
+            device_id = cp.cuda.Device().id
+        except (RuntimeError, ImportError, OSError) as exc:
+            return _Probe(f"{type(exc).__name__}: {exc}")
+    return _probe_device(pid, device_id)
 
 
 @functools.cache
-def _probe(pid: int) -> _Probe:
-    """Whether the CUDA backend is usable in process ``pid``, and why not."""
+def _device_error(pid: int) -> str | None:
+    """Check device visibility once per process."""
     global _initialised_in
-    if _initialised_in not in (None, pid):
-        # Forked after CUDA was initialised: CUDA cannot run here.
-        return _Probe(f"forked from process {_initialised_in}, which initialised CUDA")
     try:
         if cp.cuda.runtime.getDeviceCount() == 0:
-            return _Probe("no CUDA device")
+            return "no CUDA device"
     except (RuntimeError, ImportError, OSError) as exc:
-        # No driver, an insufficient one, or CUDA libraries that fail to load:
-        # no GPU, so backend="auto" uses the CPU without a warning.
-        return _Probe(f"{type(exc).__name__}: {exc}")
+        # A missing driver or unavailable runtime needs no warning.
+        return f"{type(exc).__name__}: {exc}"
     _initialised_in = pid
+    return None
+
+
+@functools.cache
+def _probe_device(pid: int, device_id: int) -> _Probe:
+    """Attempt compilation once per process and selected device."""
     try:
-        # A visible GPU is not enough: without NVRTC (e.g. CuPy without its
-        # [ctk] extra or a CUDA Toolkit) every kernel fails to compile.
-        cp.RawKernel(_PROBE, "probe", options=OPTIONS).compile()
+        # Device visibility alone does not establish that NVRTC can compile.
+        with cp.cuda.Device(device_id):
+            cp.RawKernel(_PROBE, "probe", options=OPTIONS).compile()
     except (
         RuntimeError,
         ImportError,
         OSError,
         cp.cuda.compiler.CompileException,
     ) as exc:
-        return _Probe(f"kernels fail to compile ({type(exc).__name__}: {exc})", True)
-    return _Probe()
+        return _Probe(
+            f"kernels fail to compile on device {device_id} ({type(exc).__name__}: {exc})",
+            device_id,
+        )
+    return _Probe(device_id=device_id)
 
 
 @functools.cache
