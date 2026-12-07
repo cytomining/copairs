@@ -1,12 +1,15 @@
 """Functions to compute average precision."""
 
+import os
 import logging
-from typing import List
+import threading
+from typing import List, Literal
 
 import numpy as np
 import pandas as pd
 
 from copairs import compute
+from copairs._backend import backend_module
 from copairs.matching import UnpairedException, find_pairs
 
 from .filter import flatten_str_list, evaluate_and_filter, validate_pipeline_input
@@ -63,21 +66,48 @@ def attached_pairs(frame: pd.DataFrame):
     return handle.pairs if isinstance(handle, _AttachedPairs) else None
 
 
+# Held while a null's thread builds a similarity kernel, so that the null's
+# other threads wait for it instead of building their own copies.
+_BUILD = threading.Lock()
+
+
+def _reset_build_lock() -> None:
+    """Give a forked child its own kernel-build lock."""
+    global _BUILD
+    _BUILD = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_build_lock)
+
+
 class _FeatureSimilarity:
     """``pairs -> similarities`` of an AP call's features, as its AP stage computed them.
 
-    Batches of ``batch_size`` pairs go through the same pairwise function as
-    in :func:`copairs.compute.get_similarity_fn`, one after another in the
-    calling thread: the nulls call it from their own worker threads.
+    With ``kernel_backend="numba"``, the AP stage's similarities came from a
+    Numba kernel, and so do these: the kernel's serial form (the same bits),
+    built on first use with its own copy of the features and kept until
+    :meth:`release`, which :func:`copairs.map.get_map_pvalue` calls when
+    its null returns. The nulls call it from their worker threads, where it runs on
+    the calling thread; many small parallel launches from several threads
+    cost more than they gain, and Numba's workqueue threading layer stops
+    the process on concurrent launches. Otherwise batches of ``batch_size``
+    pairs go through the same pairwise function as in
+    :func:`copairs.compute.get_similarity_fn`, one after another in the
+    calling thread.
     """
 
-    def __init__(self, feats, distance, batch_size):
+    def __init__(self, feats, distance, batch_size, kernel_backend=None):
         self.feats = feats
         self.distance = distance
         self.batch_size = batch_size
+        self.kernel_backend = kernel_backend
         self._fn = compute.pairwise_similarity_fn(distance)
+        self._kernel = None
 
     def __call__(self, pairs):
+        if self.kernel_backend is not None:
+            return self._kernel_sims(pairs)
         pairs = np.asarray(pairs)
         out = np.empty(len(pairs), dtype=np.float32)
         for lo in range(0, len(pairs), self.batch_size):
@@ -86,6 +116,43 @@ class _FeatureSimilarity:
                 self.feats[batch[:, 0]], self.feats[batch[:, 1]]
             )
         return out
+
+    def _kernel_sims(self, pairs):
+        """Return the kernel's similarities of ``pairs``, built by the first call."""
+        kernel = self._kernel  # one read: release() may clear it meanwhile
+        if kernel is None:
+            with _BUILD:  # one build (one copy of the features) at a time
+                kernel = self._kernel
+                if kernel is None:
+                    kernels = backend_module(self.kernel_backend)
+                    kernel = self._kernel = kernels.pair_similarity(
+                        self.feats, self.distance, parallel=False
+                    )
+        return kernel(pairs)
+
+    def release(self) -> None:
+        """Drop the kernel and its copy of the features; a later call rebuilds them."""
+        self._kernel = None
+
+
+def release_kernel(similarity) -> None:
+    """Drop the kernel a null built in ``similarity`` (a :class:`_FeatureSimilarity`)."""
+    if isinstance(similarity, _FeatureSimilarity):
+        similarity.release()
+
+
+def similarity_fns(fastap, backend, feats, distance, batch_size, progress_bar):
+    """Return an AP stage's similarity function and the nulls' recompute of it.
+
+    The function is ``fastap``'s kernel for ``distance`` where ``fastap``
+    (the AP stage's kernels for ``backend``, None for NumPy) has one, else
+    :func:`copairs.compute.get_similarity_fn`'s; the recompute is the
+    :class:`_FeatureSimilarity` that gives the same similarities.
+    """
+    generic = compute.get_similarity_fn(distance, progress_bar=progress_bar)
+    fn = generic if fastap is None else fastap.similarity_fn(feats, distance, generic)
+    kernel_backend = None if fn is generic else backend
+    return fn, _FeatureSimilarity(feats, distance, batch_size, kernel_backend)
 
 
 def check_recomputable(similarity) -> None:
@@ -186,6 +253,7 @@ def average_precision(
     distance: str = "cosine",
     progress_bar: bool = True,
     return_pairs: bool = False,
+    backend: Literal["numpy", "numba"] = "numpy",
 ) -> pd.DataFrame:
     """Calculate average precision (AP) scores for pairs of profiles based on their similarity.
 
@@ -258,6 +326,26 @@ def average_precision(
         (8 bytes per pair) alive with the frame, whichever null is used;
         drop them with ``frame.attrs.pop("copairs_pairs")``.
 
+    backend : {"numpy", "numba"}
+        The default ``"numpy"`` has no optional dependencies and gives the
+        APs of earlier copairs releases. ``"numba"`` (install
+        ``copairs[numba]``) computes similarities with parallel kernels for
+        cosine, abs_cosine, correlation, euclidean, manhattan and chebyshev.
+        Other distances use NumPy functions, as do euclidean, manhattan and
+        chebyshev on integer features outside float64's exact-integer range.
+        The backend computes AP by counting the negatives between sorted
+        positives and normalized AP from a harmonic-number table.
+        Given the same similarities, its APs match ``"numpy"`` to float64
+        rounding. The kernels' similarities match
+        to float32 rounding, so near-ties can rank differently, and they are
+        computed in float64, so float32 rows whose norms overflow float32 get
+        their actual similarity. The kernels take all pairs at once:
+        ``batch_size`` and ``progress_bar`` apply only to NumPy similarities.
+        The pairs attached to the frame recompute similarities with the same
+        kernels, so the permutation null ranks pairs as the APs did; each
+        permutation null builds the kernel's own copy of ``feats`` and drops
+        it when it returns.
+
     Returns
     -------
     pd.DataFrame
@@ -283,6 +371,8 @@ def average_precision(
         * Negative pairs are defined by `neg_diffby` (profiles differ in these metadata values)
           and optionally constrained by `neg_sameby` (profiles share these metadata values if specified).
     """
+    fastap = backend_module(backend)
+
     # Combine all metadata columns needed for pair definitions
     columns = flatten_str_list(pos_sameby, pos_diffby, neg_sameby, neg_diffby)
 
@@ -290,8 +380,11 @@ def average_precision(
     meta, columns = evaluate_and_filter(meta, columns)
     validate_pipeline_input(meta, feats, columns)
 
-    # Get the distance function for similarity calculations (e.g., cosine)
-    similarity_fn = compute.get_similarity_fn(distance, progress_bar=progress_bar)
+    # Get the distance function for similarity calculations (e.g., cosine),
+    # and the pairs' function that recomputes the same similarities
+    similarity_fn, similarity = similarity_fns(
+        fastap, backend, feats, distance, batch_size, progress_bar
+    )
 
     # Reset metadata index for consistent indexing
     meta = meta.reset_index(drop=True).copy()
@@ -317,16 +410,24 @@ def average_precision(
     # Compute similarities for negative pairs
     logger.info("Computing negative similarities...")
     neg_sims = similarity_fn(feats, neg_pairs, batch_size)
+    del similarity_fn  # Release the kernel's feature copy before AP scoring.
 
-    # Build rank lists for calculating average precision
-    logger.info("Building rank lists...")
-    paired_ix, rel_k_list, counts = build_rank_lists(
-        pos_pairs, neg_pairs, pos_sims, neg_sims
-    )
+    if fastap is not None:
+        # Count each positive's preceding negatives instead of sorting
+        logger.info("Computing average precision...")
+        paired_ix, ap_scores, null_confs = fastap.ap_from_pairs(
+            pos_pairs, neg_pairs, pos_sims, neg_sims, n=len(meta)
+        )
+    else:
+        # Build rank lists for calculating average precision
+        logger.info("Building rank lists...")
+        paired_ix, rel_k_list, counts = build_rank_lists(
+            pos_pairs, neg_pairs, pos_sims, neg_sims
+        )
 
-    # Compute average precision scores and associated configurations
-    logger.info("Computing average precision...")
-    ap_scores, null_confs = compute.ap_contiguous(rel_k_list, counts)
+        # Compute average precision scores and associated configurations
+        logger.info("Computing average precision...")
+        ap_scores, null_confs = compute.ap_contiguous(rel_k_list, counts)
 
     # Add AP scores and pair counts to the metadata DataFrame
     logger.info("Creating result DataFrame...")
@@ -343,14 +444,14 @@ def average_precision(
     M = null_confs[:, 0]  # n_pos_pairs
     L = null_confs[:, 1]  # n_total_pairs
     N = L - M  # n_neg_pairs
-    normalized_scores = normalize_ap(ap_scores, M, N)
+    normalized_scores = normalize_ap(ap_scores, M, N, backend=backend)
     meta.loc[paired_ix, "normalized_average_precision"] = normalized_scores
 
     logger.info("Finished.")
     pairs = {
         "pos": pos_pairs,
         "neg": neg_pairs,
-        "similarity": _FeatureSimilarity(feats, distance, batch_size),
+        "similarity": similarity,
     }
     attach_pairs(meta, pairs)
     return (meta, pairs) if return_pairs else meta
@@ -362,7 +463,6 @@ def p_values(
     seed: int | None,
     progress_bar: bool = True,
     *,
-    sampler: str = "legacy",
     backend: str = "auto",
 ) -> np.ndarray:
     """Compute p-values for average precision scores based on a null distribution.
@@ -385,9 +485,6 @@ def p_values(
         Random seed of the null distribution. See :func:`copairs.compute.p_values`.
     progress_bar : bool
         Whether or not to show tqdm's progress bar.
-    sampler : str
-        Use the v0.6.0 sampler and cache with ``"legacy"`` (default), or use
-        ``"streamed"`` for chunked Philox sampling without a disk cache.
     backend : str
         ``"auto"`` (default), ``"numba"`` or ``"numpy"``, see
         :func:`copairs.compute.p_values`.
@@ -395,8 +492,8 @@ def p_values(
     Returns
     -------
     np.ndarray
-        An array of p-values for each profile in the DataFrame. Profiles with no positive
-        pairs will have NaN as their p-value.
+        An array of p-values for each profile in the DataFrame. Profiles with no
+        positive pairs or a NaN AP score have NaN p-values.
     """
     # Create a mask to filter profiles with at least one positive pair
     mask = dframe["n_pos_pairs"] > 0
@@ -410,13 +507,7 @@ def p_values(
 
     # Compute p-values for profiles with valid configurations using the null distribution
     pvals[mask] = compute.p_values(
-        scores,
-        null_confs,
-        null_size,
-        seed,
-        progress_bar,
-        sampler=sampler,
-        backend=backend,
+        scores, null_confs, null_size, seed, progress_bar, backend=backend
     )
 
     # Return the array of p-values, including NaN for invalid profiles

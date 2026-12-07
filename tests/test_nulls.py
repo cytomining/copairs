@@ -416,6 +416,33 @@ def test_backend_validation():
         backend.check_backend(name)
 
 
+@pytest.mark.parametrize("statistic", ["ap", "copied_map", "copied_map_column"])
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_pvalues_preserve_missing_observations(statistic, backend):
+    """A missing observation stays missing and does not affect finite p-values."""
+    confs = np.array([[1, 3]])
+
+    def run(scores, engine):
+        n = len(scores)
+        conf_ix = np.zeros(n, dtype=np.int64)
+        if statistic == "ap":
+            return nulls.ap_pvalues(scores, conf_ix, confs, 999, 1, backend=engine)
+        if statistic == "copied_map_column":
+            scores = scores[:, None]
+        return nulls.map_pvalues(
+            scores, np.arange(n + 1), conf_ix, np.ones(n, dtype=np.int64),
+            confs, 999, 1, backend=engine,
+        )  # fmt: skip
+
+    scores = np.array([np.nan, 0.5])
+    got = run(scores, backend)
+    reference = run(scores, "numpy")
+    np.testing.assert_array_equal(np.isnan(got), [True, False])
+    np.testing.assert_array_equal(np.isnan(got), np.isnan(reference))
+    np.testing.assert_array_equal(got[1:], reference[1:])
+    np.testing.assert_array_equal(got[1:], run(scores[1:], backend))
+
+
 def test_ap_pvalues_validates_conf_ix():
     """Scores pointing outside confs raise instead of being dropped."""
     with pytest.raises(ValueError):
@@ -596,7 +623,7 @@ map_cases = (("permutation", ap, "g"), ("joint", ap, "g"),
 
 
 def test_default_path_runs_without_numba():
-    """Legacy, streamed NumPy, joint, and permutation nulls run without Numba."""
+    """AP and all mAP nulls can run without Numba."""
     out = run_python(
         _WITHOUT_NUMBA
         + """
@@ -618,7 +645,7 @@ else:
 frame = pd.DataFrame({"g": ["a", "a"], "average_precision": [0.5, 0.6],
                       "normalized_average_precision": 0.0, "n_pos_pairs": 1,
                       "n_total_pairs": 10})
-for options in ({}, {"sampler": "streamed"}):
+for options in ({}, {"backend": "numpy"}):
     p = compute.p_values([0.5, 1.0], [[2, 10], [1, 4]], 100, None,
                          progress_bar=False, **options)
     m = mean_average_precision(frame, ["g"], 100, 0.05, None, progress_bar=False,
@@ -670,9 +697,9 @@ frame = pd.DataFrame({"g": ["a", "a"], "average_precision": [0.5, 0.6],
 with warnings.catch_warnings(record=True) as caught:
     warnings.simplefilter("always")
     p = compute.p_values(np.array([0.5, 1.0]), [[2, 10], [1, 4]], 100, 0,
-                         progress_bar=False, sampler="streamed")
+                         progress_bar=False)
     m = mean_average_precision(frame, ["g"], 100, 0.05, 0, progress_bar=False,
-                               null="copied", sampler="streamed")
+                               null="copied")
     for null, scores, by in map_cases:
         args = (scores, [by], 100, 0.05, 0)
         kwargs = dict(progress_bar=False, null=null)
@@ -684,10 +711,10 @@ with warnings.catch_warnings(record=True) as caught:
 shown = [str(w.message) for w in caught if w.category is RuntimeWarning]
 assert len(shown) == 1 and "simulated broken numba" in shown[0], shown
 expected = compute.p_values(np.array([0.5, 1.0]), [[2, 10], [1, 4]], 100, 0,
-                            progress_bar=False, sampler="streamed", backend="numpy")
+                            progress_bar=False, backend="numpy")
 assert np.array_equal(p, expected)
 expected_map = mean_average_precision(frame, ["g"], 100, 0.05, 0, progress_bar=False,
-                                      null="copied", sampler="streamed", backend="numpy")
+                                      null="copied", backend="numpy")
 pd.testing.assert_frame_equal(m, expected_map)
 try:
     nulls.ap_nulls([[2, 5]], 4, 0, backend="numba")
@@ -703,7 +730,7 @@ print(list(p), list(m["p_value"]))
 
 
 def test_import_does_not_load_numba():
-    """Imports and default null sampling leave installed Numba unloaded."""
+    """Imports and NumPy paths leave installed Numba unloaded."""
     pytest.importorskip("numba")
     out = run_python(
         """
@@ -715,11 +742,12 @@ import copairs.map.multilabel, copairs.nulls.sampler, copairs.nulls.pvalues
 import copairs.nulls.joint, copairs.nulls.permutation
 
 assert "numba" not in sys.modules
-copairs.compute.p_values([0.5], [[2, 10]], 4, None, progress_bar=False)
+copairs.compute.p_values([0.5], [[2, 10]], 4, None, progress_bar=False, backend="numpy")
 frame = pd.DataFrame({"g": ["a", "a"], "average_precision": [0.5, 0.6],
                       "normalized_average_precision": 0.0, "n_pos_pairs": 1,
                       "n_total_pairs": 10})
-copairs.map.get_map_pvalue(frame, ["g"], 4, seed=None, progress_bar=False, null="copied")
+copairs.map.get_map_pvalue(frame, ["g"], 4, seed=None, progress_bar=False,
+                          null="copied", backend="numpy")
 """
         + _MAP_CASES
         + """

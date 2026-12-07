@@ -19,6 +19,7 @@ pip install copairs
 - [mAP null distributions](docs/map-nulls.md) for choosing a statistical model.
 - [AP null sampling](docs/ap-null-sampling.md) for reproducibility and faster
   sampling.
+- [AP performance](docs/ap-performance.md) for optional acceleration.
 - [API reference](docs/api/index.md) for functions and parameters.
 - [Contributing](CONTRIBUTING.md) for development and testing.
 

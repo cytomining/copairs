@@ -1,16 +1,13 @@
 """Functions to compute mean average precision."""
 
 import logging
-from os import cpu_count
 from typing import List, Optional
-from pathlib import Path
-from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pandas as pd
 
-from copairs import nulls, compute
-from copairs.nulls import joint, permutation, tie_thresholds
+from copairs import nulls
+from copairs.nulls import joint, permutation
 from copairs.methods import check_null
 from copairs.matching import UnpairedException
 from copairs.nulls.common import (
@@ -19,7 +16,7 @@ from copairs.nulls.common import (
     check_null_size,
     check_max_workers,
 )
-from copairs.nulls.backend import check_backend, check_sampler
+from copairs.nulls.backend import check_backend
 from copairs.map.hierarchical_fdr import (
     check_group_columns,
     apply_fdr_correction,
@@ -28,6 +25,7 @@ from copairs.map.hierarchical_fdr import (
 )
 from copairs.map.average_precision import (
     attached_pairs,
+    release_kernel,
     check_recomputable,
 )
 
@@ -41,12 +39,10 @@ def get_map_pvalue(
     seed: int | None = 0,
     progress_bar: bool = True,
     max_workers: Optional[int] = None,
-    cache_dir: str | Path | None = None,
+    *,
     pos_pairs: Optional[np.ndarray] = None,
     null: str = "permutation",
     pairs: dict | None = None,
-    *,
-    sampler: str = "legacy",
     backend: str | None = None,
     max_reference_profiles: int = 16_384,
     pool_memory_budget: int = 4 * 1024**3,
@@ -72,20 +68,15 @@ def get_map_pvalue(
         Number of Monte Carlo draws. Zero requests scores only: p-values are NaN
         after input/layout validation, without sampling or null-only tables.
     seed : int or None, default 0
-        Reproducible seed; None resolves fresh entropy once per run. The
-        legacy copied sampler accepts any non-negative integer. Joint,
-        permutation and streamed copied sampling accept integers in [0, 2**64).
+        Reproducible seed, an integer in ``[0, 2**64)``. None resolves fresh
+        entropy once per run.
     progress_bar : bool
         Whether or not to show tqdm's progress bar.
     max_workers : int
-        Threads for legacy copied p-values, permutation groups or the
-        streamed NumPy sampler. The permutation null defaults to the CPUs
-        available to this process, capped at 32 for NumPy, or to the Numba
-        thread count for Numba. Numba's parallel kernels use its thread
-        settings (``NUMBA_NUM_THREADS`` or ``numba.set_num_threads``).
-    cache_dir : str or Path, optional
-        Cache location for the legacy copied null, defaulting to ~/.copairs.
-        The streamed sampler requires ``cache_dir=None``.
+        Threads for permutation groups or the copied null's NumPy sampler.
+        The permutation null defaults to the available CPUs (capped at 32
+        for NumPy) or Numba's thread count for the Numba backend. Numba's
+        parallel kernels use ``NUMBA_NUM_THREADS`` or ``numba.set_num_threads``.
     pos_pairs : np.ndarray, optional
         The `(n_pairs, 2)` positive pairs used to compute the AP scores,
         indexing the rows of the frame `average_precision` returned (its
@@ -143,18 +134,11 @@ def get_map_pvalue(
         group members. Copies share the dictionary, features and arrays; keep
         them unchanged between AP and mAP. Custom similarities must return the
         same value for a pair regardless of batch size or contents.
-    sampler : str
-        AP sampler for ``null="copied"``. ``"legacy"`` (default) reproduces
-        v0.6.0's seeded, cached rank-list sampler. ``"streamed"`` uses exact
-        Philox draws with bounded sampling memory and a different seeded
-        stream, without disk caching.
     backend : str or None
-        Engine for joint, permutation and streamed copied sampling. Choose
-        ``"numpy"`` or ``"numba"`` explicitly, or use ``"auto"`` to select
-        Numba when available.
-        ``None`` uses NumPy for joint and permutation, and ``"auto"`` for
-        streamed copied sampling. The legacy copied sampler uses NumPy.
-        NumPy and Numba give identical p-values for the same sampler.
+        Engine for joint, permutation and copied sampling. Choose ``"numpy"``,
+        ``"numba"``, or ``"auto"`` to select Numba when available. Both engines
+        give identical p-values. ``None`` (default) uses NumPy for joint and
+        permutation and ``"auto"`` for copied sampling.
     max_reference_profiles : int, default 16384
         Maximum total reference profiles across a tested group's blocks; >= 0.
         For multilabel groups, component-union size minus its members; all
@@ -190,15 +174,9 @@ def get_map_pvalue(
 
     """
     null = check_null(null)
-    if null == "copied":
-        backend = "auto" if backend is None else backend
-        check_sampler(sampler, backend, cache_dir)
-    else:
-        backend = "numpy" if backend is None else backend
-        check_backend(backend)
-        if sampler != "legacy":
-            check_sampler(sampler, "numpy")
-            raise ValueError("sampler='streamed' requires null='copied'")
+    if backend is None:
+        backend = "auto" if null == "copied" else "numpy"
+    check_backend(backend)
     null_size = check_null_size(null_size)
     sameby = check_group_columns(sameby, "sameby", ap_scores)
     max_workers = check_max_workers(max_workers)
@@ -210,11 +188,9 @@ def get_map_pvalue(
             ),
         )
     )
-    if null != "copied" or sampler == "streamed":
-        check_seed(seed)
-        backend = nulls.resolve_backend(backend)
-    elif seed is not None and (int(seed) != seed or seed < 0):  # NumPy: any int >= 0
-        raise ValueError(f"seed must be a non-negative integer, got {seed}")
+    check_seed(seed)
+    if backend == "numba":
+        nulls.resolve_backend(backend)
     if null != "joint" and pos_pairs is not None:
         raise ValueError("pos_pairs is used by the joint null only")
     if null != "copied" and pairs is None:
@@ -323,10 +299,8 @@ def get_map_pvalue(
                 ap_scores,
                 null_size=null_size,
                 seed=seed,
-                cache_dir=cache_dir,
                 progress_bar=progress_bar,
                 max_workers=max_workers,
-                sampler=sampler,
                 backend=backend,
             )
         )
@@ -347,20 +321,25 @@ def get_map_pvalue(
             backend=backend,
             **resources,
         )
-        if "label_col" in pairs:
-            pvalues = permutation.label_permutation_pvalues(
-                *arguments, pairs, null_size, seed, **options
-            )
-        else:
-            pvalues = permutation.permutation_pvalues(
-                *arguments,
-                pairs["pos"],
-                pairs["neg"],
-                pairs["similarity"],
-                null_size,
-                seed,
-                **options,
-            )
+        try:
+            if "label_col" in pairs:
+                pvalues = permutation.label_permutation_pvalues(
+                    *arguments, pairs, null_size, seed, **options
+                )
+            else:
+                pvalues = permutation.permutation_pvalues(
+                    *arguments,
+                    pairs["pos"],
+                    pairs["neg"],
+                    pairs["similarity"],
+                    null_size,
+                    seed,
+                    **options,
+                )
+        finally:
+            # The kernel's copy of the features lives for one null, not with
+            # the frame.
+            release_kernel(pairs["similarity"])
         map_scores["p_value"] = pvalues
         return map_scores
 
@@ -427,18 +406,15 @@ def _copied_pvalues(
     *,
     null_size,
     seed,
-    cache_dir,
     progress_bar,
     max_workers,
-    sampler,
     backend,
 ):
     """P-values against the mean of the members' AP nulls, as in copairs <= 0.5.5.
 
     ``groups`` lists each group's rows of ``ap_scores``. Members with equal pair
-    counts share samples. Legacy sampling compares each group to the mean of
-    float32 AP draws from :func:`compute.get_null_dists`. Streamed sampling
-    counts ties within the scores' rounding using :func:`nulls.map_pvalues`.
+    counts share AP null samples. :func:`nulls.map_pvalues` streams the nulls
+    and counts ties within the scores' rounding.
     """
     members = np.concatenate(groups)
     rows = np.unique(members)
@@ -447,51 +423,24 @@ def _copied_pvalues(
     rev_ix = np.full(len(ap_scores), -1, dtype=np.int64)
     rev_ix[rows] = conf_ix.ravel()
 
-    if sampler == "streamed":
-        logger.info("Computing p-values...")
-        gid = np.repeat(
-            np.arange(len(groups), dtype=np.int64), [len(ix) for ix in groups]
-        )
-        keys, conf_cnt = np.unique(
-            gid * len(null_confs) + rev_ix[members], return_counts=True
-        )
-        ptr = np.searchsorted(keys // len(null_confs), np.arange(len(groups) + 1))
-        return nulls.map_pvalues(
-            scores,
-            ptr,
-            keys % len(null_confs),
-            conf_cnt,
-            null_confs,
-            null_size,
-            seed,
-            backend=backend,
-            progress_bar=progress_bar,
-            max_workers=max_workers,
-        )
-
-    logger.info("Computing null_dist...")
-    null_dists = compute.get_null_dists(
-        null_confs, null_size, seed=seed, cache_dir=cache_dir, progress_bar=progress_bar
-    )
-
-    thresholds = tie_thresholds(np.asarray(scores, dtype=np.float32))
-
-    def get_p_value(k):
-        null_dist = null_dists[rev_ix[groups[k]]].mean(axis=0, dtype=np.float64)
-        num = (null_dist >= thresholds[k]).sum()
-        return (num + 1) / (null_size + 1)  # Add 1 for stability
-
     logger.info("Computing p-values...")
-    return _thread_map(get_p_value, range(len(groups)), progress_bar, max_workers)
-
-
-def _thread_map(fn, items, progress_bar, max_workers):
-    """``[fn(item) for item in items]`` on a thread pool."""
-    if progress_bar:
-        from tqdm.contrib.concurrent import thread_map
-
-        return thread_map(fn, items, leave=False, max_workers=max_workers)
-    return silent_thread_map(fn, items, max_workers=max_workers)
+    gid = np.repeat(np.arange(len(groups), dtype=np.int64), [len(ix) for ix in groups])
+    keys, conf_cnt = np.unique(
+        gid * len(null_confs) + rev_ix[members], return_counts=True
+    )
+    ptr = np.searchsorted(keys // len(null_confs), np.arange(len(groups) + 1))
+    return nulls.map_pvalues(
+        scores,
+        ptr,
+        keys % len(null_confs),
+        conf_cnt,
+        null_confs,
+        null_size,
+        seed,
+        backend=backend,
+        progress_bar=progress_bar,
+        max_workers=max_workers,
+    )
 
 
 def mean_average_precision(
@@ -502,12 +451,10 @@ def mean_average_precision(
     seed: int | None = 0,
     progress_bar: bool = True,
     max_workers: Optional[int] = None,
-    cache_dir: str | Path | None = None,
+    *,
     pos_pairs: Optional[np.ndarray] = None,
     null: str = "permutation",
     pairs: dict | None = None,
-    *,
-    sampler: str = "legacy",
     backend: str | None = None,
     max_reference_profiles: int = 16_384,
     pool_memory_budget: int = 4 * 1024**3,
@@ -541,12 +488,8 @@ def mean_average_precision(
     progress_bar : bool
         Whether or not to show tqdm's progress bar.
     max_workers : int
-        Threads for legacy copied p-values, permutation groups or the
-        streamed NumPy sampler. The streamed Numba sampler uses Numba's
-        threads, set by ``NUMBA_NUM_THREADS`` or ``numba.set_num_threads``.
-    cache_dir : str or Path, optional
-        Cache location for the legacy copied null, defaulting to ~/.copairs.
-        The streamed sampler requires ``cache_dir=None``.
+        Threads for permutation groups or the copied null's NumPy sampler.
+        See `get_map_pvalue` for backend-specific defaults.
     pos_pairs : np.ndarray, optional
         Positive pairs used to compute the AP scores, for ``null="joint"``;
         see `get_map_pvalue`. Needed there when a group's positives are not
@@ -557,10 +500,8 @@ def mean_average_precision(
     pairs : dict, optional
         Pair dictionary of the AP scores, needed by ``null="permutation"`` and
         attached to AP frames; see `get_map_pvalue`.
-    sampler : str
-        AP sampler for the copied null, see `get_map_pvalue`.
     backend : str or None
-        Engine for joint, permutation and streamed copied sampling. See
+        Engine for joint, permutation and copied sampling. See
         `get_map_pvalue` for defaults and options.
 
     Returns
@@ -593,14 +534,12 @@ def mean_average_precision(
         seed=seed,
         progress_bar=progress_bar,
         max_workers=max_workers,
-        cache_dir=cache_dir,
         pos_pairs=pos_pairs,
         null=null,
         pairs=pairs,
         max_reference_profiles=max_reference_profiles,
         pool_memory_budget=pool_memory_budget,
         key_table_memory_budget=key_table_memory_budget,
-        sampler=sampler,
         backend=backend,
     )
 
@@ -620,12 +559,10 @@ def mean_average_precision_hierarchical(
     hierarchical_by: Optional[List[str]] = None,
     progress_bar: bool = True,
     max_workers: Optional[int] = None,
-    cache_dir: str | Path | None = None,
+    *,
     pos_pairs: Optional[np.ndarray] = None,
     null: str = "permutation",
     pairs: dict | None = None,
-    *,
-    sampler: str = "legacy",
     backend: str | None = None,
     max_reference_profiles: int = 16_384,
     pool_memory_budget: int = 4 * 1024**3,
@@ -673,12 +610,8 @@ def mean_average_precision_hierarchical(
     progress_bar : bool
         Whether or not to show tqdm's progress bar.
     max_workers : int
-        Threads for legacy copied p-values, permutation groups or the
-        streamed NumPy sampler. The streamed Numba sampler uses Numba's
-        threads, set by ``NUMBA_NUM_THREADS`` or ``numba.set_num_threads``.
-    cache_dir : str or Path, optional
-        Cache location for the legacy copied null, defaulting to ~/.copairs.
-        The streamed sampler requires ``cache_dir=None``.
+        Threads for permutation groups or the copied null's NumPy sampler.
+        See `get_map_pvalue` for backend-specific defaults.
     pos_pairs : np.ndarray, optional
         Positive pairs used to compute the AP scores, for ``null="joint"``;
         see `get_map_pvalue`. Needed there when a group's positives are not
@@ -689,10 +622,8 @@ def mean_average_precision_hierarchical(
     pairs : dict, optional
         Pair dictionary of the AP scores, needed by ``null="permutation"`` and
         attached to AP frames; see `get_map_pvalue`.
-    sampler : str
-        AP sampler for the copied null, see `get_map_pvalue`.
     backend : str or None
-        Engine for joint, permutation and streamed copied sampling. See
+        Engine for joint, permutation and copied sampling. See
         `get_map_pvalue` for defaults and options.
 
     Returns
@@ -733,14 +664,12 @@ def mean_average_precision_hierarchical(
         seed=seed,
         progress_bar=progress_bar,
         max_workers=max_workers,
-        cache_dir=cache_dir,
         pos_pairs=pos_pairs,
         null=null,
         pairs=pairs,
         max_reference_profiles=max_reference_profiles,
         pool_memory_budget=pool_memory_budget,
         key_table_memory_budget=key_table_memory_budget,
-        sampler=sampler,
         backend=backend,
     )
 
@@ -772,29 +701,3 @@ def _mark_significance(map_scores, threshold):
             significant = significant.astype("boolean").mask(map_scores[score].isna())
         map_scores[flag] = significant
     return map_scores
-
-
-def silent_thread_map(fn, *iterables, **kwargs):
-    """Map iterables and kwargs to a function.
-
-    Parameters
-    ----------
-    fn : callable
-        Function to map over iterables.
-    *iterables : tuple
-        Iterables to map over.
-    **kwargs : dict
-        Additional keyword arguments. Accepts:
-        - max_workers : int, optional
-            Maximum number of workers [default: min(32, cpu_count() + 4)].
-        - chunksize : int, optional
-            Size of chunks for each worker [default: 1].
-    """
-    # Based on tqdm's original implementation for consistency
-    # (github.com/tqdm/tqdm/blob/0ed5d7f18fa3153834cbac0aa57e8092b217cc16/tqdm/contrib/concurrent.py#L29).
-
-    kwargs = kwargs.copy()
-    max_workers = kwargs.pop("max_workers", min(32, (cpu_count() or 1) + 4))
-    chunksize = kwargs.pop("chunksize", 1)
-    with ThreadPoolExecutor(max_workers=max_workers) as ex:
-        return list(ex.map(fn, *iterables, chunksize=chunksize, **kwargs))

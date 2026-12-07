@@ -76,7 +76,7 @@ def ap_pvalues(
     Parameters
     ----------
     scores : np.ndarray
-        Observed AP scores.
+        Observed AP scores. NaN observations return NaN p-values.
     conf_ix : np.ndarray
         Row of ``confs`` holding each score's ``(num_pos, total)`` configuration.
     confs : np.ndarray
@@ -124,6 +124,7 @@ def ap_pvalues(
         del null  # free this chunk before sampling the next
     pvals = np.empty(len(thr), dtype=np.float64)
     pvals[order] = (counts + 1) / (null_size + 1)
+    pvals[np.isnan(np.asarray(scores, dtype=np.float64))] = np.nan
     return pvals
 
 
@@ -166,8 +167,9 @@ def map_pvalues(
     so the group null at sample ``j`` is
     ``sum_e conf_cnt[e] * AP_{conf_ix[e]}(j) / sum_e conf_cnt[e]`` and
     ``p_g = (1 + #{null_g >= thr_g}) / (null_size + 1)``, with ``thr_g`` from
-    :func:`tie_thresholds`. Counts must be non-negative, and every group needs
-    at least one member. Other parameters are those of :func:`ap_pvalues`.
+    :func:`tie_thresholds`. NaN observations return NaN p-values. Counts must
+    be non-negative, and every group needs at least one member. Other
+    parameters are those of :func:`ap_pvalues`.
     """
     ptr = np.asarray(ptr, dtype=np.int64)
     conf_cnt = np.asarray(conf_cnt, dtype=np.int64)
@@ -190,6 +192,8 @@ def map_pvalues(
         raise ValueError(
             f"{len(map_scores)} mAP scores but {len(ptr) - 1} groups in ptr"
         )
+    # Each group supplies one score, including when passed as a column vector.
+    map_scores = np.asarray(map_scores).reshape(len(map_scores))
     thr, conf_ix, null_size, backend, plan = _prepare(
         map_scores, conf_ix, confs, null_size, seed, backend, max_workers
     )
@@ -211,4 +215,6 @@ def map_pvalues(
         )
         kernel(null, ptr, conf_ix, conf_cnt, n_group, thr, counts)
         del null  # free this chunk before sampling the next
-    return (counts + 1) / (null_size + 1)
+    pvals = (counts + 1) / (null_size + 1)
+    pvals[np.isnan(np.asarray(map_scores, dtype=np.float64))] = np.nan
+    return pvals

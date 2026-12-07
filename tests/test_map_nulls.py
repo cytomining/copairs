@@ -26,19 +26,15 @@ from copairs.methods import NULLS
 from tests.test_nulls import run_python
 
 
-def test_copied_null_averages_configuration_nulls(tmp_path):
+def test_copied_null_averages_configuration_nulls():
     """null="copied" averages each member's configuration null, as copairs 0.5.5."""
     rows = [("a", 0.4, 2, 30)] * 3 + [("b", 0.3, 4, 40), ("b", 0.5, 5, 41)]
     frame = ap_frame(rows)
-    got = get_map_pvalue(
-        frame, ["g"], 500, 0, progress_bar=False, cache_dir=tmp_path, null="copied"
-    )
+    got = get_map_pvalue(frame, ["g"], 500, 0, progress_bar=False, null="copied")
     confs, rev_ix = np.unique(
         frame[["n_pos_pairs", "n_total_pairs"]].values, axis=0, return_inverse=True
     )
-    null_dists = compute.get_null_dists(
-        confs, 500, seed=0, cache_dir=tmp_path / "ref", progress_bar=False
-    )
+    null_dists = compute.get_null_dists(confs, 500, seed=0, progress_bar=False)
     for g, p in zip(got["g"], got["p_value"]):
         rows = np.flatnonzero(frame["g"] == g)
         null = null_dists[rev_ix.ravel()[rows]].mean(axis=0, dtype=np.float64)
@@ -51,7 +47,7 @@ def perfect_retrieval_scores():
     return ap_frame([("a", 1.0, 1, 100)] * 2 + [("b", 0.5, 1, 100)] * 2)
 
 
-def test_map_pvalue_counts_ties(tmp_path):
+def test_map_pvalue_counts_ties():
     """An mAP equal to a null atom counts the atom.
 
     Under the copied null P(mAP >= 1) = P(AP >= 1) = 1/100. Under the joint
@@ -69,7 +65,6 @@ def test_map_pvalue_counts_ties(tmp_path):
             perfect_retrieval_scores(),
             ["g"],
             null=null,
-            cache_dir=tmp_path,
             pos_pairs=np.array([[0, 1], [2, 3]]) if null == "joint" else None,
             **kwargs,
         )
@@ -78,7 +73,7 @@ def test_map_pvalue_counts_ties(tmp_path):
 
 
 @pytest.mark.parametrize("null", ["copied", "joint"])
-def test_float32_scores_count_ties(null, tmp_path):
+def test_float32_scores_count_ties(null):
     """float32-rounded scores still tie with the null atoms they round from.
 
     With one positive among 3, AP is 1, 1/2 or 1/3, so every null value is
@@ -103,7 +98,6 @@ def test_float32_scores_count_ties(null, tmp_path):
         0,
         progress_bar=False,
         null=null,
-        cache_dir=tmp_path,
         pos_pairs=np.array([[0, 1]]) if null == "joint" else None,
     )
     assert got["p_value"].iloc[0] == 1.0
@@ -111,7 +105,7 @@ def test_float32_scores_count_ties(null, tmp_path):
 
 
 @pytest.mark.parametrize("keys", [str, int])
-def test_map_column_is_the_score(keys, tmp_path, monkeypatch):
+def test_map_column_is_the_score(keys, monkeypatch):
     """The mAP column is the float64 mean in the APs' dtype, and the nulls' score.
 
     pandas averages float32 APs to float32 or float64 depending on its version
@@ -397,7 +391,7 @@ calls = {
         ap, ["g"], 20000, max_workers=1, **kw
     ),
     "copied": lambda: mean_average_precision(
-        ap, ["g"], 20000, null="copied", sampler="streamed", **kw
+        ap, ["g"], 20000, null="copied", **kw
     ),
     # 6 labels on 2 Numba threads, then one at a time, as "permutation"
     "label": lambda: mean_average_precision(labelled, ["target"], 20000, **kw),
@@ -406,7 +400,7 @@ calls = {
     ),
     "ap": lambda: compute.p_values(
         ap["average_precision"].to_numpy(), confs, 20000, 0, progress_bar=False,
-        sampler="streamed", backend="numba",
+        backend="numba",
     ),
 }
 

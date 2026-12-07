@@ -16,8 +16,10 @@ pip install copairs
 
 - [mAP null distributions](map-nulls.md) for choosing a null model and working
   with pair metadata, multilabel profiles, and resource limits.
-- [AP null sampling](ap-null-sampling.md) for seeded results, caching, and
-  optional acceleration.
+- [AP null sampling](ap-null-sampling.md) for seeded results and optional
+  acceleration.
+- [AP performance](ap-performance.md) for accelerating AP computation.
+- [Migrating to 0.7.0](migration-0.7.0.md) for seeded result and API changes.
 - [Examples](examples/README.md) for finding pairs and running AP and mAP
   analyses.
 
