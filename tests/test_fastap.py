@@ -501,11 +501,14 @@ def test_draw_average_precisions_accepts_empty_reference_lists():
 
 
 @pytest.mark.parametrize("backend", AP_BACKENDS)
-def test_draw_average_precisions_budget_for_one_draw(backend):
+@pytest.mark.parametrize("n_features", [1, 3])
+def test_draw_average_precisions_budget_for_one_draw(backend, n_features):
     """One draw fits exactly, with no room for extra resident features on CUDA."""
-    feats = np.ones((2, 1), dtype=np.float32)
+    feats = np.ones((2, n_features), dtype=np.float32)
     args = (feats, [[0, 1]], [[0, 1]])
-    budget = 4 * (2 + 2) * (feats.shape[1] + 2)
+    budget = 4 * (2 + 2) * (n_features + 2)
+    if backend == "cuda" and n_features > 1:
+        budget += 4 * (2 + 2) * n_features  # contiguous copy of the transposed rows
     with pytest.raises(ValueError, match="one draw"):
         _draw_average_precisions(*args, budget_bytes=budget - 1, backend=backend)
     got = _draw_average_precisions(
@@ -797,23 +800,40 @@ def test_cuda_ap_stage_streams_negatives_within_budget(monkeypatch):
 @needs_cupy
 @pytest.mark.parametrize("resident", [True, False])
 def test_cuda_draws_within_budget(monkeypatch, resident):
-    """GPU draws hold one chunk's rows, similarities and APs within the budget.
-
-    APs go to the host chunk by chunk; the drawn rows stay on the GPU only
-    when they take at most half of the budget.
-    """
+    """The budget includes the contiguous copies made during CuPy matmul."""
     cp, launches = fake_gpu(monkeypatch)
-    rng = np.random.default_rng(17)
-    k, m, n_draws = 4, 12, 200  # all APs: 6400 bytes
-    feats = rng.normal(size=(40, 8)).astype(np.float32)
-    queries = np.stack([rng.choice(40, k, replace=False) for _ in range(n_draws)])
-    refs = np.stack([rng.choice(40, m, replace=False) for _ in range(n_draws)])
-    per_draw = 4 * (k + m) * (8 + k)
+    matmul = cp.matmul
+    matmul_bytes = []
+
+    def matmul_with_operand_copies(left, right):
+        contiguous_left = cp.ascontiguousarray(left)
+        contiguous_right = cp.ascontiguousarray(right)
+        sims = matmul(contiguous_left, contiguous_right)
+        copied_bytes = sum(
+            contiguous.nbytes
+            for operand, contiguous in (
+                (left, contiguous_left),
+                (right, contiguous_right),
+            )
+            if not np.shares_memory(operand, contiguous)
+        )
+        # Both operands view the same gathered rows, seen in full through right.
+        matmul_bytes.append(right.nbytes + copied_bytes + sims.nbytes)
+        return sims
+
+    monkeypatch.setattr(cp, "matmul", matmul_with_operand_copies)
+    k, m, n_draws, d = 4, 12, 200, 8
+    feats = np.ones((80, d), dtype=np.float32)
+    idx = (np.arange(n_draws)[:, None] + np.arange(k + m)) % len(feats)
+    queries, refs = idx[:, :k], idx[:, k:]
+    # Enough for three draws before accounting for the sliced query operand.
+    per_draw = 4 * (k + m) * (2 * d + k)
     budget = 3 * per_draw + (2 * feats.nbytes if resident else 0)
     got = _draw_average_precisions(
         feats, queries, refs, budget_bytes=budget, backend="cuda"
     )
     assert isinstance(got, np.ndarray) and got.shape == (n_draws, k)
+    assert max(matmul_bytes) + (feats.nbytes if resident else 0) <= budget
     assert max(cp.allocated) <= budget, cp.allocated
     assert (feats.nbytes in cp.allocated) == resident
     assert sum(name == "draw_ap" for name, _ in launches) > 1

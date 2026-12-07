@@ -87,14 +87,19 @@ def _bytes_per_draw(k: int, m: int, d: int) -> int:
     return 4 * (k + m) * (d + k)
 
 
-def _chunk(n_draws: int, k: int, m: int, d: int, budget_bytes: int) -> int:
+def _chunk(
+    n_draws: int,
+    per_draw: int,
+    budget_bytes: int,
+    *,
+    extra_per_batched_draw: int = 0,
+) -> int:
     budget_bytes = operator.index(budget_bytes)
     if budget_bytes <= 0:
         raise ValueError("budget_bytes must be positive")
-    per_draw = _bytes_per_draw(k, m, d)
     if n_draws and per_draw > budget_bytes:
         raise ValueError(f"one draw needs {per_draw} bytes, exceeding budget_bytes")
-    return max(1, min(n_draws, budget_bytes // per_draw))
+    return max(1, min(n_draws, budget_bytes // (per_draw + extra_per_batched_draw)))
 
 
 def _draw_average_precisions(
@@ -123,8 +128,9 @@ def _draw_average_precisions(
         checked: zero-norm or non-finite rows raise ValueError when drawn.
     budget_bytes : int
         Positive byte limit for the gathered feature and similarity arrays
-        in each chunk, in GPU memory for ``"cuda"``. Raises ValueError if a
-        nonempty batch cannot fit one draw.
+        in each chunk. For ``"cuda"``, this bounds GPU memory for those arrays
+        and their contiguous matrix multiplication operands. Raises ValueError
+        if a nonempty batch cannot fit one draw.
     backend : {"numba", "cuda"}
         ``"cuda"`` (``pip install 'copairs[gpu]'``) computes similarities and
         APs on the GPU, except for draws whose queries' keys and bins (8 bytes
@@ -154,7 +160,7 @@ def _draw_average_precisions(
         if idx.min() < 0 or int(idx.max()) >= len(feats):
             raise ValueError(f"indices must address the {len(feats)} rows of feats")
     feats = np.asarray(feats)
-    _chunk(n_draws, k, m, feats.shape[1], budget_bytes)
+    _chunk(n_draws, _bytes_per_draw(k, m, feats.shape[1]), budget_bytes)
     # Validated indices fit int64. Empty inputs may have NumPy's default dtype.
     idx = np.concatenate(
         [queries, references], axis=1, dtype=np.int64, casting="unsafe"
@@ -177,7 +183,7 @@ def draw_aps(x: np.ndarray, idx: np.ndarray, k: int, budget_bytes: int) -> np.nd
     """
     n_draws, m = len(idx), idx.shape[1] - k
     out = np.empty((n_draws, k), dtype=np.float64)
-    step = _chunk(n_draws, k, m, x.shape[1], budget_bytes)
+    step = _chunk(n_draws, _bytes_per_draw(k, m, x.shape[1]), budget_bytes)
     for start in range(0, n_draws, step):
         sl = slice(start, start + step)
         rows = x[idx[sl]]  # (b, k + m, d)

@@ -381,15 +381,26 @@ def draw_aps(x: np.ndarray, idx: np.ndarray, k: int, budget_bytes: int) -> np.nd
         return draws.draw_aps(x, idx, k, budget_bytes)
     n_draws, width = idx.shape
     m = width - k
-    per_draw = draws._bytes_per_draw(k, m, x.shape[1])
+    d = x.shape[1]
+    per_draw = draws._bytes_per_draw(k, m, d)
+    # CuPy makes both matmul operands contiguous. Transposed rows need a
+    # copy for multiple features, and sliced queries need a copy for
+    # multiple draws when the rows also include references.
+    if d > 1:
+        per_draw += width * d * x.itemsize
     resident = x.nbytes <= min(budget_bytes // 2, budget_bytes - per_draw)
     if resident:
         x_gpu = cp.asarray(x)
         budget_bytes -= x.nbytes
+    step = draws._chunk(
+        n_draws,
+        per_draw,
+        budget_bytes,
+        extra_per_batched_draw=k * d * x.itemsize if m else 0,
+    )
     out = np.empty((n_draws, k), dtype=np.float64)
     kernel = _kernel("draw_ap")
     threads = 128 if k + m >= 128 else 32
-    step = draws._chunk(n_draws, k, m, x.shape[1], budget_bytes)
     for start in range(0, n_draws, step):
         chunk = idx[start : start + step]
         rows = x_gpu[cp.asarray(chunk)] if resident else cp.asarray(x[chunk])
