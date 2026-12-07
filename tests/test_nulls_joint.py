@@ -258,6 +258,21 @@ def test_pvalue_hits_match_scalar_draws(backend, monkeypatch):
     np.testing.assert_array_equal(p, (hits + 1) / 401)
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_joint_pvalues_preserve_missing_observations(backend):
+    """Missing scores preserve NaN and leave the finite result independent."""
+    signature = joint.canonical_signature([(2, 29)], [])
+    scores = np.array([np.nan, 0.5])
+    args = ([signature], 999, 1)
+    got = joint.joint_pvalues(scores, [0, 0], *args, backend=backend)
+    reference = joint.joint_pvalues(scores, [0, 0], *args, backend="numpy")
+    np.testing.assert_array_equal(np.isnan(got), [True, False])
+    np.testing.assert_array_equal(got, reference)
+    np.testing.assert_array_equal(
+        got[1:], joint.joint_pvalues(scores[1:], [0], *args, backend=backend)
+    )
+
+
 def test_log_is_accurate_and_vectorizes_exactly():
     """The series logarithm is within a few ulp and identical elementwise."""
     rng = np.random.default_rng(0)
