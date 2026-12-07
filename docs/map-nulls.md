@@ -83,9 +83,9 @@ Equivalent signatures share simulation draws and correlated Monte Carlo errors.
 
 `"copied"` retains the earlier statistical model. The model draws APs per
 `(n_pos_pairs, n_total_pairs)` configuration and averages the members' values
-for each group, so members with equal pair counts share one draw and
-the null does not narrow with replicates. The default AP sampler caches seeded
-draws. See [AP null sampling](ap-null-sampling.md) for streaming options.
+for each group. Members with equal pair counts share one draw, so the null
+does not narrow with replicates. Copairs streams the AP draws in chunks.
+See [AP null sampling](ap-null-sampling.md) for seeds and backends.
 
 ## Multilabel component permutation
 
@@ -115,20 +115,18 @@ where needed.
 
 ## Numerical policy and reproducibility
 
-**0.6.0 changes the default null and statistical results.** See the
-[migration notes](migration-0.6.0.md) for API and numerical changes.
+See the [0.6.0 migration guide](migration-0.6.0.md) for the switch to permutation
+as the default mAP null and the [0.7.0 migration guide](migration-0.7.0.md) for
+the change to AP null sampling.
 
-- Public mAP functions default to `seed=0`. Use `None` to resolve fresh entropy
-  once per run. Joint, permutation, and streamed copied sampling use integer
-  seeds in `[0, 2**64)`. The legacy copied sampler accepts any non-negative
-  integer. Fresh copied draws bypass the cache.
+- Public mAP functions default to `seed=0`. All three nulls use integer seeds
+  in `[0, 2**64)`. Pass `None` to resolve fresh entropy once per run.
 - With fixed inputs, row identities, seed and software environment, worker counts
   and computation chunks do not change draws/results.
 - Means accumulate in float64 and are reported in the AP dtype. A null value
   counts when `null >= score - tol`, with
-  `tol = max(1e-10, 8 * eps(AP dtype) * abs(score))`. The legacy copied null
-  also accounts for float32 AP draws. Closely spaced distinct values can fall
-  within this tolerance.
+  `tol = max(1e-10, 8 * eps(AP dtype) * abs(score))`. Closely spaced distinct
+  values can fall within this tolerance.
 - Positive draw counts use Monte Carlo `(hits + 1)/(draws + 1)`, with minimum
   sampled p-value `1/(draws + 1)`. The sampler runs all requested draws.
 - `null_size=0` requests scores only, after argument/layout validation. P-values
@@ -162,7 +160,6 @@ non-negative key-table budget limits an optional cross-pool reuse table. Set it
 to zero to disable that optimization. Features, layouts, and temporary arrays
 need memory in addition to these budgets. These limits apply per call.
 
-`max_workers` controls permutation group work and shared-key construction,
-legacy copied p-value evaluation, and streamed NumPy sampling for the copied
-null. Joint sampling, DuckDB, the AP similarity thread pool, Numba, and BLAS
-use their own thread settings.
+`max_workers` controls permutation group work and shared-key construction, and
+NumPy sampling for the copied null. Joint sampling, DuckDB, the AP similarity
+thread pool, Numba, and BLAS use their own thread settings.

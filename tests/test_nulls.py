@@ -574,7 +574,7 @@ def run_python(code: str) -> str:
 
 
 def test_default_path_runs_without_numba():
-    """The legacy default and streamed NumPy both work without Numba."""
+    """Default and explicit NumPy sampling work without Numba."""
     out = run_python(
         _WITHOUT_NUMBA
         + """
@@ -596,7 +596,7 @@ else:
 frame = pd.DataFrame({"g": ["a", "a"], "average_precision": [0.5, 0.6],
                       "normalized_average_precision": 0.0, "n_pos_pairs": 1,
                       "n_total_pairs": 10})
-for options in ({}, {"sampler": "streamed"}):
+for options in ({}, {"backend": "numpy"}):
     p = compute.p_values([0.5, 1.0], [[2, 10], [1, 4]], 100, None,
                          progress_bar=False, **options)
     m = mean_average_precision(frame, ["g"], 100, 0.05, None, progress_bar=False,
@@ -633,18 +633,18 @@ frame = pd.DataFrame({{"g": ["a", "a"], "average_precision": [0.5, 0.6],
 with warnings.catch_warnings(record=True) as caught:
     warnings.simplefilter("always")
     p = compute.p_values(np.array([0.5, 1.0]), [[2, 10], [1, 4]], 100, 0,
-                         progress_bar=False, sampler="streamed")
+                         progress_bar=False)
     m = mean_average_precision(frame, ["g"], 100, 0.05, 0, progress_bar=False,
-                               null="copied", sampler="streamed")
+                               null="copied")
     assert nulls.available_backends() == ["numpy"], nulls.available_backends()
     assert nulls.resolve_backend("auto") == "numpy"
 shown = [str(w.message) for w in caught if w.category is RuntimeWarning]
 assert len(shown) == 1 and "simulated broken numba" in shown[0], shown
 expected = compute.p_values(np.array([0.5, 1.0]), [[2, 10], [1, 4]], 100, 0,
-                            progress_bar=False, sampler="streamed", backend="numpy")
+                            progress_bar=False, backend="numpy")
 assert np.array_equal(p, expected)
 expected_map = mean_average_precision(frame, ["g"], 100, 0.05, 0, progress_bar=False,
-                                      null="copied", sampler="streamed", backend="numpy")
+                                      null="copied", backend="numpy")
 pd.testing.assert_frame_equal(m, expected_map)
 try:
     nulls.ap_nulls([[2, 5]], 4, 0, backend="numba")
@@ -659,7 +659,7 @@ print(list(p), list(m["p_value"]))
 
 
 def test_import_does_not_load_numba():
-    """Imports and default null sampling leave installed Numba unloaded."""
+    """Imports and explicit NumPy sampling leave installed Numba unloaded."""
     pytest.importorskip("numba")
     out = run_python(
         """
@@ -669,11 +669,11 @@ import copairs, copairs.map, copairs.compute, copairs.nulls
 import copairs.map.multilabel, copairs.nulls.sampler, copairs.nulls.pvalues
 
 assert "numba" not in sys.modules
-copairs.compute.p_values([0.5], [[2, 10]], 4, None, progress_bar=False)
+copairs.compute.p_values([0.5], [[2, 10]], 4, None, progress_bar=False, backend="numpy")
 frame = pd.DataFrame({"g": ["a", "a"], "average_precision": [0.5, 0.6],
                       "normalized_average_precision": 0.0, "n_pos_pairs": 1,
                       "n_total_pairs": 10})
-copairs.map.get_map_pvalue(frame, ["g"], 4, seed=None, progress_bar=False, null="copied")
+copairs.map.get_map_pvalue(frame, ["g"], 4, seed=None, progress_bar=False, null="copied", backend="numpy")
 print('numba' in sys.modules)
 """
     )
