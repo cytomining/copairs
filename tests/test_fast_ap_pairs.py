@@ -309,7 +309,8 @@ def test_pairs_check_the_gpu_before_every_kernel_call(monkeypatch):
     _, pairs = plate_ap(feats, "cuda", return_pairs=True)
     pairs["similarity"](pairs["neg"][:4])  # builds the kernel
 
-    def forked():
+    def forked(device_id):
+        assert device_id == pairs["similarity"]._device_id
         raise RuntimeError("forked")
 
     def select_device(*args):
