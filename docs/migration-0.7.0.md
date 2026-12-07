@@ -16,8 +16,8 @@ sampler and available backends.
   `pos_pairs`, `null`, and `pairs`.
 - Remove `sampler=` if you used the interim development API. Choose the
   computation engine with `backend="auto"`, `"numpy"`, or `"numba"`.
-  For mAP p-values this setting applies to `null="copied"`. The default mAP
-  model is `null="permutation"`.
+  Joint and permutation mAP sampling default to NumPy. Copied mAP sampling
+  defaults to `"auto"`. The default mAP model is `null="permutation"`.
 - Replace calls to `compute.random_ap` and `compute.null_dist_cached` with
   `copairs.nulls.ap_nulls` for a materialized array of AP null draws, or use
   the p-value functions to process the draws in chunks.
@@ -44,7 +44,8 @@ result = mean_average_precision(
   against float64 null draws. Both use `(hits + 1) / (draws + 1)` for positive
   draw counts. The [rounding tolerance](map-nulls.md#numerical-policy-and-reproducibility)
   can count very close distinct values as ties.
-- The AP null p-value functions preserve `NaN` for missing observations.
+- The AP and joint mAP null p-value functions preserve `NaN` for missing
+  observations.
   `compute.get_null_dists` returns `NaN` draws for configurations without
   positives. For mAP, `null_size=0` returns scores with missing p-values
   and significance flags of `pd.NA`.

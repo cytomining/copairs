@@ -697,14 +697,6 @@ def test_map_options_after_max_workers_require_keywords(tmp_path, fn, args, keys
     assert result["p_value"].tolist() == [6 / 9]
 
 
-@pytest.mark.parametrize("null", ["permutation", "joint"])
-def test_other_nulls_reject_numba_backend(null):
-    """The Numba backend requires the copied null."""
-    frame = ap_frame([("g", 0.5, 1, 4)])
-    with pytest.raises(ValueError, match="null='copied'"):
-        get_map_pvalue(frame, ["g"], 0, null=null, backend="numba")
-
-
 def test_copied_scores_only_validate_explicit_backend(monkeypatch):
     """An explicit Numba backend still requires Numba for scores-only calls."""
     frame = ap_frame([("g", 0.5, 1, 4)])

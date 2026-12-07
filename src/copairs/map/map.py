@@ -43,7 +43,7 @@ def get_map_pvalue(
     pos_pairs: Optional[np.ndarray] = None,
     null: str = "permutation",
     pairs: dict | None = None,
-    backend: str = "auto",
+    backend: str | None = None,
     max_reference_profiles: int = 16_384,
     pool_memory_budget: int = 4 * 1024**3,
     key_table_memory_budget: int = 256 * 1024**2,
@@ -74,8 +74,9 @@ def get_map_pvalue(
         Whether or not to show tqdm's progress bar.
     max_workers : int
         Threads for permutation groups or the copied null's NumPy sampler.
-        The copied null's Numba sampler uses Numba's threads, set by
-        ``NUMBA_NUM_THREADS`` or ``numba.set_num_threads``.
+        The permutation null defaults to the available CPUs (capped at 32
+        for NumPy) or Numba's thread count for the Numba backend. Numba's
+        parallel kernels use ``NUMBA_NUM_THREADS`` or ``numba.set_num_threads``.
     pos_pairs : np.ndarray, optional
         The `(n_pairs, 2)` positive pairs used to compute the AP scores,
         indexing the rows of the frame `average_precision` returned (its
@@ -133,11 +134,11 @@ def get_map_pvalue(
         group members. Copies share the dictionary, features and arrays; keep
         them unchanged between AP and mAP. Custom similarities must return the
         same value for a pair regardless of batch size or contents.
-    backend : str
-        Engine for the copied null's sampler, which streams exact Philox draws
-        in bounded memory without disk caching. ``"auto"`` (default) selects
-        ``"numba"`` when available and ``"numpy"`` otherwise. Both engines give
-        identical p-values. The joint and permutation nulls use NumPy.
+    backend : str or None
+        Engine for joint, permutation and copied sampling. Choose ``"numpy"``,
+        ``"numba"``, or ``"auto"`` to select Numba when available. Both engines
+        give identical p-values. ``None`` (default) uses NumPy for joint and
+        permutation and ``"auto"`` for copied sampling.
     max_reference_profiles : int, default 16384
         Maximum total reference profiles across a tested group's blocks; >= 0.
         For multilabel groups, component-union size minus its members; all
@@ -173,9 +174,9 @@ def get_map_pvalue(
 
     """
     null = check_null(null)
+    if backend is None:
+        backend = "auto" if null == "copied" else "numpy"
     check_backend(backend)
-    if null != "copied" and backend == "numba":
-        raise ValueError("backend='numba' requires null='copied'")
     null_size = check_null_size(null_size)
     sameby = check_group_columns(sameby, "sameby", ap_scores)
     max_workers = check_max_workers(max_workers)
@@ -317,6 +318,7 @@ def get_map_pvalue(
             observed=scores,
             progress_bar=progress_bar,
             max_workers=max_workers,
+            backend=backend,
             **resources,
         )
         try:
@@ -346,7 +348,7 @@ def get_map_pvalue(
     logger.info("Computing p-values...")
     map_scores["p_value"] = joint.group_pvalues(
         scores, groups, num_pos, num_neg, null_size, seed, profile, pos_pairs,
-        progress_bar=progress_bar,
+        progress_bar=progress_bar, backend=backend,
     )  # fmt: skip
     return map_scores
 
@@ -453,7 +455,7 @@ def mean_average_precision(
     pos_pairs: Optional[np.ndarray] = None,
     null: str = "permutation",
     pairs: dict | None = None,
-    backend: str = "auto",
+    backend: str | None = None,
     max_reference_profiles: int = 16_384,
     pool_memory_budget: int = 4 * 1024**3,
     key_table_memory_budget: int = 256 * 1024**2,
@@ -487,8 +489,7 @@ def mean_average_precision(
         Whether or not to show tqdm's progress bar.
     max_workers : int
         Threads for permutation groups or the copied null's NumPy sampler.
-        The copied null's Numba sampler uses Numba's threads, set by
-        ``NUMBA_NUM_THREADS`` or ``numba.set_num_threads``.
+        See `get_map_pvalue` for backend-specific defaults.
     pos_pairs : np.ndarray, optional
         Positive pairs used to compute the AP scores, for ``null="joint"``;
         see `get_map_pvalue`. Needed there when a group's positives are not
@@ -499,8 +500,9 @@ def mean_average_precision(
     pairs : dict, optional
         Pair dictionary of the AP scores, needed by ``null="permutation"`` and
         attached to AP frames; see `get_map_pvalue`.
-    backend : str
-        Engine for the copied null's sampler. See `get_map_pvalue`.
+    backend : str or None
+        Engine for joint, permutation and copied sampling. See
+        `get_map_pvalue` for defaults and options.
 
     Returns
     -------
@@ -561,7 +563,7 @@ def mean_average_precision_hierarchical(
     pos_pairs: Optional[np.ndarray] = None,
     null: str = "permutation",
     pairs: dict | None = None,
-    backend: str = "auto",
+    backend: str | None = None,
     max_reference_profiles: int = 16_384,
     pool_memory_budget: int = 4 * 1024**3,
     key_table_memory_budget: int = 256 * 1024**2,
@@ -609,8 +611,7 @@ def mean_average_precision_hierarchical(
         Whether or not to show tqdm's progress bar.
     max_workers : int
         Threads for permutation groups or the copied null's NumPy sampler.
-        The copied null's Numba sampler uses Numba's threads, set by
-        ``NUMBA_NUM_THREADS`` or ``numba.set_num_threads``.
+        See `get_map_pvalue` for backend-specific defaults.
     pos_pairs : np.ndarray, optional
         Positive pairs used to compute the AP scores, for ``null="joint"``;
         see `get_map_pvalue`. Needed there when a group's positives are not
@@ -621,8 +622,9 @@ def mean_average_precision_hierarchical(
     pairs : dict, optional
         Pair dictionary of the AP scores, needed by ``null="permutation"`` and
         attached to AP frames; see `get_map_pvalue`.
-    backend : str
-        Engine for the copied null's sampler. See `get_map_pvalue`.
+    backend : str or None
+        Engine for joint, permutation and copied sampling. See
+        `get_map_pvalue` for defaults and options.
 
     Returns
     -------

@@ -113,6 +113,36 @@ change, so the model tests label placement. Profiles must be exchangeable
 within each component. Use `neg_sameby` to separate plate or batch structure
 where needed.
 
+## Accelerate joint and permutation sampling
+
+Joint and permutation sampling use NumPy by default. To use Numba, install
+the optional extra and pass `backend="numba"`.
+
+```bash
+pip install 'copairs[numba]'
+```
+
+```python
+result = copairs.map.mean_average_precision(
+    ap, sameby, null_size=10_000, threshold=0.05, backend="numba"
+)
+```
+
+Use `backend="auto"` to select Numba when it imports and NumPy otherwise.
+An explicit Numba request raises an import error when the extra is unavailable.
+With fixed inputs and seed, both engines give the same draws and p-values for
+joint and permutation sampling, including multilabel permutation.
+
+The Numba permutation backend normally runs each group's draws on a pool
+thread. When there are too few groups to use the available threads, it can
+parallelize draws within a group. By default, the pool size follows the caller's
+Numba thread count. Set `NUMBA_NUM_THREADS` to control that count and
+`max_workers` to set the number of pool workers. The NumPy pool defaults to the
+number of CPUs available to the process, capped at 32.
+
+For backend selection with the copied null, see
+[AP null sampling](ap-null-sampling.md).
+
 ## Numerical policy and reproducibility
 
 See the [0.6.0 migration guide](migration-0.6.0.md) for the switch to permutation

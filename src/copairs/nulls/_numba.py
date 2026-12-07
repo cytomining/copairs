@@ -1,38 +1,77 @@
-"""Numba kernels of the AP null sampler and p-value counts (optional dependency).
+"""Numba kernels of the nulls and their p-value counts (optional dependency).
 
 Imported only through :func:`copairs.nulls.backend._import_numba_backend`. The
-sampler compiles the scalar reference functions of
-:mod:`copairs.nulls.sampler` unchanged, so its samples are bitwise identical to
-the NumPy backend's.
+AP null sampler, the joint mAP null and the label-permutation mAP null (of
+single-label and multilabel groups) compile the scalar reference functions of
+:mod:`copairs.nulls.sampler`, :mod:`copairs.nulls.joint` and
+:mod:`copairs.nulls.permutation` unchanged, so their samples are bitwise
+identical to the NumPy backend's.
+
+Callers may run these kernels from several threads (user threads, the
+permutation null's pool of groups). Parallel kernels launch one at a time
+(:func:`_launch`); the permutation null also has serial kernels that run on
+the calling thread without the GIL, so threads can run groups at once.
 """
+
+from pathlib import Path
 
 import numba
 import numpy as np
 
-from copairs.nulls import philox, sampler
-from copairs._numba_cache import launch, cached_njit
+from copairs.nulls import joint, permutation
+from copairs._numba_cache import launch as _launch
+from copairs._numba_cache import cached_njit
 from copairs.nulls.philox import uniform53, philox4x32
 from copairs.nulls.pvalues import _GROUP_WORK_ROWS
 from copairs.nulls.sampler import gap_loop, _make_ap_sample, _make_gap_guided
 
-# The kernels compile functions of these files; Numba's cache would only see
-# this one (see copairs._numba_cache).
-_SOURCES = (__file__, philox.__file__, sampler.__file__)
+# The kernels compile functions of copairs.nulls' files, which Numba's cache
+# would not check (see copairs._numba_cache): an edit to any of them
+# recompiles every kernel.
+_SOURCES = tuple(sorted(str(path) for path in Path(__file__).parent.glob("*.py")))
 
+_philox_nb = numba.njit(inline="always")(philox4x32)
+_uniform_nb = numba.njit(inline="always")(uniform53)
 _gap_loop_nb = cached_njit(_SOURCES)(gap_loop)
 _ap_sample_nb = cached_njit(_SOURCES)(
     _make_ap_sample(
-        numba.njit(inline="always")(philox4x32),
-        numba.njit(inline="always")(uniform53),
+        _philox_nb,
+        _uniform_nb,
         _gap_loop_nb,
         cached_njit(_SOURCES)(_make_gap_guided(_gap_loop_nb, numba.njit)),
     )
 )
+_joint_sample_nb, _, _ = joint._make_sampler(
+    _philox_nb, _uniform_nb, cached_njit(_SOURCES)
+)
+_draw_nb, _group_map_nb = permutation._make_kernels(
+    _philox_nb, _uniform_nb, cached_njit(_SOURCES)
+)
+_draw_pool_nb, _label_group_map_nb = permutation._make_label_kernels(
+    _philox_nb, _uniform_nb, cached_njit(_SOURCES)
+)
+# Samples or draws per parallel task; each task allocates its scratch once.
+_JOINT_TASK = 256
+_PERMUTATION_TASK = 128
+
+
+def threads() -> int:
+    """Return the threads the calling thread's parallel kernels run on.
+
+    ``NUMBA_NUM_THREADS``, unless ``numba.set_num_threads`` changed it, which
+    holds for the thread that called it only.
+    """
+    return numba.get_num_threads()
+
+
+def set_threads(n: int) -> None:
+    """Run the calling thread's parallel kernels on ``n`` threads (see :func:`threads`)."""
+    numba.set_num_threads(n)
 
 
 def ap_nulls(num_pos, total, k0, k1, start, out):
     """Fill ``out[c, t]`` with sample ``start + t`` of configuration ``c``."""
-    launch(_ap_nulls, num_pos, total, k0, k1, start, out)
+    _launch(_ap_nulls, num_pos, total, k0, k1, start, out)
 
 
 @cached_njit(_SOURCES, parallel=True)
@@ -80,16 +119,11 @@ def count_ge(null, thr, ptr, counts):
         batches = _batches(ptr, max_bins)
     for first, end in batches:
         bins = int(ptr[end] - ptr[first]) + end - first
-        max_blocks = min(4 * numba.get_num_threads(), max(1, _HIST_BYTES // (8 * bins)))
-        launch(
+        max_blocks = min(4 * threads(), max(1, _HIST_BYTES // (8 * bins)))
+        _launch(
             _count_ge_kernel,
-            null,
-            rows[first:end],
-            thr,
-            ptr[first : end + 1],
-            counts,
-            max_blocks,
-        )
+            null, rows[first:end], thr, ptr[first : end + 1], counts, max_blocks,
+        )  # fmt: skip
 
 
 def _batches(ptr, max_bins):
@@ -163,9 +197,8 @@ def group_ge(null, ptr, conf_ix, conf_cnt, n_group, thr, counts):
     size = null.shape[1]
     max_slots = _GROUP_WORK_ROWS * size
     n_blocks = min(-(-size // _GROUP_BLOCK), max_slots // max(1, len(ptr) - 1))
-    launch(
-        _group_ge, null, ptr, conf_ix, conf_cnt, n_group, thr, counts, max(1, n_blocks)
-    )
+    args = (null, ptr, conf_ix, conf_cnt, n_group, thr, counts, max(1, n_blocks))
+    _launch(_group_ge, *args)
 
 
 @cached_njit(_SOURCES, parallel=True)
@@ -193,3 +226,189 @@ def _group_ge(null, ptr, conf_ix, conf_cnt, n_group, thr, counts, n_blocks):
     if n_blocks > 1:
         for g in range(n_groups):
             counts[g] += partial[g * n_blocks : (g + 1) * n_blocks].sum()
+
+
+def joint_nulls(
+    mem_ptr, num_pos, num_neg, edge_ptr, inc_ptr, inc_edge, k0, k1, sigs, start, out
+):
+    """Fill ``out[r, t]`` with joint sample ``start + t`` of signature ``sigs[r]``."""
+    _launch(
+        _joint_nulls,
+        mem_ptr, num_pos, num_neg, edge_ptr, inc_ptr, inc_edge, k0, k1, sigs, start, out,
+    )  # fmt: skip
+
+
+@cached_njit(_SOURCES, parallel=True)
+def _joint_nulls(
+    mem_ptr, num_pos, num_neg, edge_ptr, inc_ptr, inc_edge, k0, k1, sigs, start, out
+):
+    n_sig, size = out.shape
+    n_tasks = (size + _JOINT_TASK - 1) // _JOINT_TASK
+    for flat in numba.prange(n_sig * n_tasks):
+        r = flat // n_tasks
+        s = sigs[r]
+        t0 = (flat - r * n_tasks) * _JOINT_TASK
+        n_edge = edge_ptr[s + 1] - edge_ptr[s]
+        max_pos = 1
+        for member in range(mem_ptr[s], mem_ptr[s + 1]):
+            max_pos = max(max_pos, num_pos[member])
+        ev = np.empty(max(1, n_edge), dtype=np.float64)
+        vals = np.empty(max_pos, dtype=np.float64)
+        for t in range(t0, min(size, t0 + _JOINT_TASK)):
+            out[r, t] = _joint_sample_nb(
+                s, start + t, mem_ptr, num_pos, num_neg, edge_ptr, inc_ptr,
+                inc_edge, k0, k1, ev, vals,
+            )  # fmt: skip
+
+
+@cached_njit(_SOURCES, nogil=True)
+def _permutation_maps(
+    n, n_block, bm_ptr, bm_slot, cr_lo, cr_hi, k0, k1, slot_block, adjm, deg, kmu,
+    krr, gptr, grow, smr_ptr, smr, srr_ptr, srr, rmu, rcm, rrr, ranked, start, out,
+    lo, hi,
+):  # fmt: skip
+    """Fill ``out[t]``, ``lo <= t < hi``, with the mAP of draw ``start + t``."""
+    max_k = max(1, np.max(np.diff(bm_ptr)))
+    pm = np.empty(n, dtype=np.int64)
+    chosen = np.empty(max_k, dtype=np.int64)
+    members = np.empty(n, dtype=np.int64)
+    refs = np.empty(n, dtype=np.int64)
+    ent = np.empty(n, dtype=np.uint64)
+    rank = np.empty(n, dtype=np.int32)
+    term = np.empty(n, dtype=np.float64)
+    for t in range(lo, hi):
+        _draw_nb(
+            start + t, n, n_block, bm_ptr, bm_slot, cr_lo, cr_hi, k0, k1, pm, chosen
+        )
+        out[t] = _group_map_nb(
+            pm, n, slot_block, adjm, deg, kmu, krr, gptr, grow, smr_ptr, smr,
+            srr_ptr, srr, rmu, rcm, rrr, ranked, members, refs, ent, rank, term,
+        )  # fmt: skip
+
+
+@cached_njit(_SOURCES, parallel=True, nogil=True)
+def _permutation_maps_parallel(
+    n, n_block, bm_ptr, bm_slot, cr_lo, cr_hi, k0, k1, slot_block, adjm, deg, kmu,
+    krr, gptr, grow, smr_ptr, smr, srr_ptr, srr, rmu, rcm, rrr, ranked, start, out,
+):  # fmt: skip
+    """:func:`_permutation_maps` of all of ``out``, in parallel over its draws."""
+    size = len(out)
+    n_tasks = (size + _PERMUTATION_TASK - 1) // _PERMUTATION_TASK
+    for task in numba.prange(n_tasks):
+        t0 = task * _PERMUTATION_TASK
+        _permutation_maps(
+            n, n_block, bm_ptr, bm_slot, cr_lo, cr_hi, k0, k1, slot_block, adjm,
+            deg, kmu, krr, gptr, grow, smr_ptr, smr, srr_ptr, srr, rmu, rcm, rrr,
+            ranked, start, out, t0, min(size, t0 + _PERMUTATION_TASK),
+        )  # fmt: skip
+
+
+@cached_njit(_SOURCES, nogil=True)
+def _permutation_identity(
+    pm, n, slot_block, adjm, deg, kmu, krr, gptr, grow, smr_ptr, smr, srr_ptr, srr,
+    rmu, rcm, rrr, ranked,
+):  # fmt: skip
+    """Return the mAP of a group whose slot ``s`` holds member ``pm[s]``.
+
+    A kernel, not a call of ``_group_map_nb`` from Python: Numba never loads
+    the factory-made function from its cache when Python calls it.
+    """
+    members = np.empty(n, dtype=np.int64)
+    refs = np.empty(n, dtype=np.int64)
+    ent = np.empty(n, dtype=np.uint64)
+    rank = np.empty(n, dtype=np.int32)
+    term = np.empty(n, dtype=np.float64)
+    return _group_map_nb(
+        pm, n, slot_block, adjm, deg, kmu, krr, gptr, grow, smr_ptr, smr, srr_ptr,
+        srr, rmu, rcm, rrr, ranked, members, refs, ent, rank, term,
+    )  # fmt: skip
+
+
+@cached_njit(_SOURCES, nogil=True)
+def _label_maps(
+    n_block, bm_ptr, bm_slot, cr_lo, cr_hi, k0, k1, n, adjm, deg, keys,
+    rank_table, ranked, nptr, nrow, nbits, loc, lone, gptr, grow, start, out,
+    lo, hi,
+):  # fmt: skip
+    """Fill ``out[t]``, ``lo <= t < hi``, with the mAP of multilabel draw ``start + t``."""
+    max_k = max(1, np.max(np.diff(bm_ptr)))
+    pm = np.empty(n, dtype=np.int64)
+    chosen = np.empty(max_k, dtype=np.int64)
+    ent = np.empty(n, dtype=np.uint64)
+    rank = np.empty(n, dtype=np.int32)
+    inb = np.empty(n, dtype=np.bool_)
+    term = np.empty(n, dtype=np.float64)
+    for t in range(lo, hi):
+        _draw_pool_nb(
+            start + t, n_block, bm_ptr, bm_slot, cr_lo, cr_hi, k0, k1, pm, chosen
+        )
+        out[t] = _label_group_map_nb(
+            pm, n, adjm, deg, keys, rank_table, ranked, nptr, nrow, nbits, loc,
+            lone, gptr, grow, ent, rank, inb, term,
+        )  # fmt: skip
+
+
+@cached_njit(_SOURCES, parallel=True, nogil=True)
+def _label_maps_parallel(
+    n_block, bm_ptr, bm_slot, cr_lo, cr_hi, k0, k1, n, adjm, deg, keys,
+    rank_table, ranked, nptr, nrow, nbits, loc, lone, gptr, grow, start, out,
+):  # fmt: skip
+    """:func:`_label_maps` of all of ``out``, in parallel over its draws."""
+    size = len(out)
+    n_tasks = (size + _PERMUTATION_TASK - 1) // _PERMUTATION_TASK
+    for task in numba.prange(n_tasks):
+        t0 = task * _PERMUTATION_TASK
+        _label_maps(
+            n_block, bm_ptr, bm_slot, cr_lo, cr_hi, k0, k1, n, adjm, deg, keys,
+            rank_table, ranked, nptr, nrow, nbits, loc, lone, gptr, grow, start,
+            out, t0, min(size, t0 + _PERMUTATION_TASK),
+        )  # fmt: skip
+
+
+@cached_njit(_SOURCES, nogil=True)
+def _label_identity(
+    pm, n, adjm, deg, keys, rank_table, ranked, nptr, nrow, nbits, loc, lone, gptr,
+    grow,
+):  # fmt: skip
+    """Return the mAP of a multilabel group whose slot ``s`` holds pool code ``pm[s]``.
+
+    As :func:`_permutation_identity`.
+    """
+    ent = np.empty(n, dtype=np.uint64)
+    rank = np.empty(n, dtype=np.int32)
+    inb = np.empty(n, dtype=np.bool_)
+    term = np.empty(n, dtype=np.float64)
+    return _label_group_map_nb(
+        pm, n, adjm, deg, keys, rank_table, ranked, nptr, nrow, nbits, loc, lone,
+        gptr, grow, ent, rank, inb, term,
+    )  # fmt: skip
+
+
+def identity_map(kernels, layout):
+    """Return the mAP of ``layout``'s group under its observed labels, as a float.
+
+    ``kernels`` are the layout's ``(identity, serial, parallel)`` kernels
+    (``layout.compiled``, single-label or multilabel). The identity kernel
+    takes the observed labels' codes (``layout.identity``) and
+    ``layout.map_args()``.
+    """
+    identity = np.asarray(layout.identity, dtype=np.int64)
+    return float(kernels[0](identity, *layout.map_args()))
+
+
+def maps(kernels, layout, start, size, k0, k1, parallel=True):
+    """float64 mAPs of draws ``start, ..., start + size - 1`` of ``layout``'s group.
+
+    ``kernels`` as in :func:`identity_map`; the draw kernels take
+    ``layout.kernel_args(k0, k1)``. ``parallel`` runs the draws on Numba's
+    threads (:func:`_launch`); otherwise they run on the calling thread,
+    which releases the GIL, so threads can run several groups' draws at once.
+    """
+    _, serial, parallel_kernel = kernels
+    out = np.empty(size, dtype=np.float64)
+    args = (*layout.kernel_args(k0, k1), start, out)
+    if parallel:
+        _launch(parallel_kernel, *args)
+    else:
+        serial(*args, 0, size)
+    return out

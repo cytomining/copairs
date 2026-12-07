@@ -170,6 +170,26 @@ def test_available_backends():
     assert nulls.resolve_backend("auto") == BACKENDS[0]
 
 
+def test_auto_looks_for_numba_once(monkeypatch):
+    """Backend "auto" finds the backends once per process, not per call.
+
+    Looking for an uninstalled Numba (``find_spec``) costs about 80 us, and
+    the nulls resolve their backend per group or chunk.
+    """
+    looked = []
+    find_spec = importlib.util.find_spec
+
+    def recorded(name, *args):
+        looked.append(name)
+        return find_spec(name, *args)
+
+    monkeypatch.setattr(importlib.util, "find_spec", recorded)
+    for _ in range(3):
+        assert nulls.resolve_backend("auto") == BACKENDS[0]
+        assert nulls.available_backends() == BACKENDS
+    assert looked == []
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_backends_bitwise_identical(backend):
     """Every backend returns the scalar reference's float64 values bit for bit.
@@ -564,23 +584,52 @@ sys.meta_path.insert(0, Block())
 """
 
 
-def run_python(code: str) -> str:
-    """Run ``code`` in a fresh interpreter and return its stdout."""
+def run_python(
+    code: str, *argv: str, cwd: Path | None = None, env: dict[str, str] | None = None
+) -> str:
+    """Run ``code`` in a fresh interpreter and return its stdout.
+
+    ``argv`` are its arguments, ``cwd`` and ``env`` as in :func:`subprocess.run`.
+    """
     done = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, timeout=600
+        [sys.executable, "-c", code, *argv],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=600,
     )
     assert done.returncode == 0, done.stderr
     return done.stdout
 
 
+# Public mAP cases with real pair metadata, scored in fresh interpreters.
+_MAP_CASES = """
+meta = pd.DataFrame({"g": ["q"] * 3 + [f"c{i}" for i in range(8)]})
+feats = np.random.default_rng(0).standard_normal((len(meta), 4))
+ap = copairs.map.average_precision(meta, feats, ["g"], [], [], ["g"],
+                                   progress_bar=False)
+ap = ap[ap["g"] == "q"]
+targets = pd.DataFrame({"target": [["A"], ["A", "B"], ["B"], ["A"], ["B"], []]})
+targets["target"] = [t + [f"own{i}"] for i, t in enumerate(targets["target"])]
+labelled = copairs.map.multilabel.average_precision(
+    targets, feats[:6], ["target"], [], [], ["target"], multilabel_col="target",
+    progress_bar=False,
+)
+labelled = labelled[labelled["target"].isin(["A", "B"])]
+map_cases = (("permutation", ap, "g"), ("joint", ap, "g"),
+             ("permutation", labelled, "target"))
+"""
+
+
 def test_default_path_runs_without_numba():
-    """Default and explicit NumPy sampling work without Numba."""
+    """AP and all mAP nulls can run without Numba."""
     out = run_python(
         _WITHOUT_NUMBA
         + """
 import numpy as np
 import pandas as pd
-import copairs, copairs.map, copairs.compute
+import copairs
 from copairs import nulls, compute
 from copairs.map import mean_average_precision
 
@@ -603,39 +652,60 @@ for options in ({}, {"backend": "numpy"}):
                                null="copied", **options)
     assert p.shape == (2,) and np.isfinite(p).all()
     assert m["p_value"].notna().all()
-assert "numba" not in sys.modules
-print(list(p), list(m["p_value"]))
+"""
+        + _MAP_CASES
+        + """
+for null, scores, by in map_cases:
+    got = mean_average_precision(scores, [by], 100, 0.05, 0, progress_bar=False,
+                                 null=null)
+    assert got["p_value"].notna().all()
+    try:
+        mean_average_precision(scores, [by], 100, 0.05, 0, progress_bar=False,
+                               null=null, backend="numba")
+    except ImportError as exc:
+        assert "copairs[numba]" in str(exc), exc
+    else:
+        raise AssertionError(f"backend='numba' ran the {null} null without numba")
+print("numba" in sys.modules)
 """
     )
-    assert out.strip()
+    assert out.strip() == "False"
 
 
 def test_auto_falls_back_when_numba_fails_to_import(tmp_path):
-    """An installed Numba that fails to import leaves "auto" on NumPy, warning once.
-
-    ``backend="numba"`` still raises the import error.
-    """
+    """Explicit auto selection falls back to NumPy and warns once."""
     fake = tmp_path / "numba"
     fake.mkdir()
     (fake / "__init__.py").write_text('raise ImportError("simulated broken numba")\n')
+    python_path = os.pathsep.join(
+        filter(None, (str(tmp_path), os.environ.get("PYTHONPATH")))
+    )
     out = run_python(
-        f"""
-import sys, warnings
-sys.path.insert(0, {str(tmp_path)!r})
+        """
+import warnings
 import numpy as np
 import pandas as pd
+import copairs
 from copairs import nulls, compute
 from copairs.map import mean_average_precision
-
-frame = pd.DataFrame({{"g": ["a", "a"], "average_precision": [0.5, 0.6],
+"""
+        + _MAP_CASES
+        + """
+frame = pd.DataFrame({"g": ["a", "a"], "average_precision": [0.5, 0.6],
                       "normalized_average_precision": 0.0, "n_pos_pairs": 1,
-                      "n_total_pairs": 10}})
+                      "n_total_pairs": 10})
 with warnings.catch_warnings(record=True) as caught:
     warnings.simplefilter("always")
     p = compute.p_values(np.array([0.5, 1.0]), [[2, 10], [1, 4]], 100, 0,
                          progress_bar=False)
     m = mean_average_precision(frame, ["g"], 100, 0.05, 0, progress_bar=False,
                                null="copied")
+    for null, scores, by in map_cases:
+        args = (scores, [by], 100, 0.05, 0)
+        kwargs = dict(progress_bar=False, null=null)
+        got = mean_average_precision(*args, **kwargs, backend="auto")
+        reference = mean_average_precision(*args, **kwargs, backend="numpy")
+        pd.testing.assert_frame_equal(got, reference)
     assert nulls.available_backends() == ["numpy"], nulls.available_backends()
     assert nulls.resolve_backend("auto") == "numpy"
 shown = [str(w.message) for w in caught if w.category is RuntimeWarning]
@@ -653,35 +723,45 @@ except ImportError as exc:
 else:
     raise AssertionError("backend='numba' ran with a broken numba")
 print(list(p), list(m["p_value"]))
-"""
+""",
+        env={**os.environ, "PYTHONPATH": python_path},
     )
     assert out.strip()
 
 
 def test_import_does_not_load_numba():
-    """Imports and explicit NumPy sampling leave installed Numba unloaded."""
+    """Imports and NumPy paths leave installed Numba unloaded."""
     pytest.importorskip("numba")
     out = run_python(
         """
 import sys
+import numpy as np
 import pandas as pd
 import copairs, copairs.map, copairs.compute, copairs.nulls
 import copairs.map.multilabel, copairs.nulls.sampler, copairs.nulls.pvalues
+import copairs.nulls.joint, copairs.nulls.permutation
 
 assert "numba" not in sys.modules
 copairs.compute.p_values([0.5], [[2, 10]], 4, None, progress_bar=False, backend="numpy")
 frame = pd.DataFrame({"g": ["a", "a"], "average_precision": [0.5, 0.6],
                       "normalized_average_precision": 0.0, "n_pos_pairs": 1,
                       "n_total_pairs": 10})
-copairs.map.get_map_pvalue(frame, ["g"], 4, seed=None, progress_bar=False, null="copied", backend="numpy")
-print('numba' in sys.modules)
+copairs.map.get_map_pvalue(frame, ["g"], 4, seed=None, progress_bar=False,
+                          null="copied", backend="numpy")
+"""
+        + _MAP_CASES
+        + """
+for null, scores, by in map_cases:
+    got = copairs.map.get_map_pvalue(scores, [by], 100, 0, progress_bar=False, null=null)
+    assert got["p_value"].notna().all()
+print("numba" in sys.modules)
 """
     )
     assert out.strip() == "False"
 
 
 def test_parallel_ap_null_kernels_hold_shared_lock(monkeypatch):
-    """Both AP and copied mAP paths guard all parallel kernel launches."""
+    """AP, copied mAP, and joint launches share the cache module lock."""
     pytest.importorskip("numba")
     from copairs import _numba_cache
     from copairs.nulls import _numba
@@ -696,12 +776,14 @@ def test_parallel_ap_null_kernels_hold_shared_lock(monkeypatch):
 
         return guarded
 
-    kernels = ("_ap_nulls", "_count_ge_kernel", "_group_ge")
+    assert _numba._launch is _numba_cache.launch
+    kernels = ("_ap_nulls", "_count_ge_kernel", "_group_ge", "_joint_nulls")
     for name in kernels:
         monkeypatch.setattr(_numba, name, check(name, getattr(_numba, name)))
 
     nulls.ap_pvalues([0.5], [0], [[1, 7]], 4, 7, backend="numba")
     nulls.map_pvalues([0.5], [0, 1], [0], [1], [[1, 7]], 4, 7, backend="numba")
+    nulls.joint_pvalues([0.5], [0], [(((1, 6),), ())], 4, 7, backend="numba")
     assert launched == set(kernels)
 
 
@@ -883,16 +965,9 @@ def test_numba_cache_follows_edits_to_compiled_files(tmp_path, name, old, new):
     env = {**os.environ, "NUMBA_CACHE_DIR": str(tmp_path / "numba_cache")}
 
     def run():
-        done = subprocess.run(
-            [sys.executable, "-c", _CACHE_PROBE, str(tmp_path)],
-            cwd=tmp_path,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=600,
+        return json.loads(
+            run_python(_CACHE_PROBE, str(tmp_path), cwd=tmp_path, env=env)
         )
-        assert done.returncode == 0, done.stderr
-        return json.loads(done.stdout)
 
     before = run()
     assert run()["hits"] == 1
