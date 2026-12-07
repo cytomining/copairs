@@ -23,11 +23,10 @@ callables use NumPy. Euclidean, Manhattan, and Chebyshev also use NumPy for
 integer features outside float64's exact integer range.
 
 The backend computes AP by counting how many sorted positives precede each
-negative. It normalizes AP using a table of harmonic numbers. For multilabel
-AP, it finds pairs with an inverted label index when possible and falls back
+negative. Both backends evaluate the expected AP once per distinct pair-count
+configuration. The Numba backend uses a table of harmonic numbers for typical
+rank-list lengths. For multilabel AP, it finds pairs with an inverted label index when possible and falls back
 to SQL for unsupported inputs. It then computes AP per label in one kernel.
-Use `copairs.fastap.draw_average_precisions` to score batched
-query-versus-reference draws.
 
 With the same input similarities, AP agrees with the NumPy backend to float64
 rounding and normalized AP agrees bit for bit. The similarity kernels compute

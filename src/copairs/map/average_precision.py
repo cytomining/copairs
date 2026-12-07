@@ -484,7 +484,6 @@ def p_values(
     seed: int | None,
     progress_bar: bool = True,
     *,
-    sampler: str = "legacy",
     backend: str = "auto",
 ) -> np.ndarray:
     """Compute p-values for average precision scores based on a null distribution.
@@ -507,18 +506,15 @@ def p_values(
         Random seed of the null distribution. See :func:`copairs.compute.p_values`.
     progress_bar : bool
         Whether or not to show tqdm's progress bar.
-    sampler : str
-        Use the v0.6.0 sampler and cache with ``"legacy"`` (default), or use
-        ``"streamed"`` for chunked Philox sampling without a disk cache.
     backend : str
-        Backend for ``sampler="streamed"``: ``"auto"`` (default), ``"cuda"``,
-        ``"numba"`` or ``"numpy"``, see :func:`copairs.compute.p_values`.
+        ``"auto"`` (default), ``"cuda"``, ``"numba"`` or ``"numpy"``. See
+        :func:`copairs.compute.p_values`.
 
     Returns
     -------
     np.ndarray
-        An array of p-values for each profile in the DataFrame. Profiles with no positive
-        pairs will have NaN as their p-value.
+        An array of p-values for each profile in the DataFrame. Profiles with no
+        positive pairs or a NaN AP score have NaN p-values.
     """
     # Create a mask to filter profiles with at least one positive pair
     mask = dframe["n_pos_pairs"] > 0
@@ -532,13 +528,7 @@ def p_values(
 
     # Compute p-values for profiles with valid configurations using the null distribution
     pvals[mask] = compute.p_values(
-        scores,
-        null_confs,
-        null_size,
-        seed,
-        progress_bar,
-        sampler=sampler,
-        backend=backend,
+        scores, null_confs, null_size, seed, progress_bar, backend=backend
     )
 
     # Return the array of p-values, including NaN for invalid profiles

@@ -1,12 +1,9 @@
 """Numba kernels behind ``backend="numba"``: similarities, AP by counting.
 
 This package needs the optional ``numba`` extra (``pip install
-'copairs[numba]'``). copairs imports it only when ``backend="numba"`` is
-requested, through ``copairs._backend.backend_module``; ``backend="cuda"``
-loads :mod:`copairs.fastap.cuda` instead, which runs similarities and AP on
-the GPU. AP values match copairs' rank-list implementation to float64
-rounding given the same similarities. :func:`draw_average_precisions` scores
-many query-vs-reference draws at once.
+'copairs[numba]'``). copairs loads it for the Numba backend and the CPU
+steps of the CUDA backend. AP values match copairs' rank-list implementation
+to float64 rounding given the same similarities.
 """
 
 from typing import Callable
@@ -14,7 +11,6 @@ from typing import Callable
 import numpy as np
 
 from copairs.fastap import multilabel
-from copairs.fastap.draws import draw_aps, draw_average_precisions
 from copairs.fastap.ranking import ap_from_pairs
 from copairs.fastap.similarity import FAST_METRICS, PairSimilarity, pair_similarity
 from copairs.fastap.normalization import expected_ap_array
@@ -23,8 +19,6 @@ __all__ = [
     "FAST_METRICS",
     "PairSimilarity",
     "ap_from_pairs",
-    "draw_aps",  # draw_average_precisions calls it as backend_module("numba").draw_aps
-    "draw_average_precisions",
     "expected_ap_array",
     "multilabel",
     "pair_similarity",

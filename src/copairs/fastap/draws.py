@@ -97,7 +97,7 @@ def _chunk(n_draws: int, k: int, m: int, d: int, budget_bytes: int) -> int:
     return max(1, min(n_draws, budget_bytes // per_draw))
 
 
-def draw_average_precisions(
+def _draw_average_precisions(
     feats,
     queries,
     references,
@@ -161,15 +161,15 @@ def draw_average_precisions(
     )
     feats, idx = _drawn_rows(feats, idx)
     x = unit_rows(feats, normalized)
-    # Looked up after the checks: under "cuda" it checks the GPU.
-    kernels = backend_module(backend)
-    if kernels is None:
-        raise ValueError("backend must be 'numba' or 'cuda': draws have no NumPy code.")
-    return kernels.draw_aps(x, idx, k, budget_bytes)
+    if backend == "numba":
+        return draw_aps(x, idx, k, budget_bytes)
+    if backend == "cuda":
+        return backend_module(backend).draw_aps(x, idx, k, budget_bytes)
+    raise ValueError("backend must be 'numba' or 'cuda': draws have no NumPy code.")
 
 
 def draw_aps(x: np.ndarray, idx: np.ndarray, k: int, budget_bytes: int) -> np.ndarray:
-    """``backend="numba"`` of :func:`draw_average_precisions`.
+    """``backend="numba"`` of :func:`_draw_average_precisions`.
 
     Takes its checked float32 unit rows ``x`` and ``(n_draws, k + m)`` row
     indices ``idx`` (queries first). Each chunk of draws' similarities comes

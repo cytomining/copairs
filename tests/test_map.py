@@ -325,8 +325,8 @@ def test_multilabel_profile_without_negatives(labels, plates, feats, no_neg_ix):
     )
 
 
-def test_mean_average_precision_independent_of_other_groups(tmp_path):
-    """A group's mAP p-value depends neither on the other groups nor on the cache."""
+def test_mean_average_precision_independent_of_other_groups():
+    """A group's copied mAP p-value does not depend on the other groups."""
     ap_scores = pd.DataFrame(
         {
             "group": ["X", "X", "Y", "Y"],
@@ -343,17 +343,10 @@ def test_mean_average_precision_independent_of_other_groups(tmp_path):
         threshold=0.05,
         seed=0,
         progress_bar=False,
-        null="copied",  # the cache belongs to the copied null
+        null="copied",
     )
-    shared = tmp_path / "shared"
-    both = mean_average_precision(ap_scores, cache_dir=shared, **kwargs)
-    cached = list(shared.rglob("*.npy"))
-    after_both = mean_average_precision(only_y, cache_dir=shared, **kwargs)
-    alone = mean_average_precision(only_y, cache_dir=tmp_path / "fresh", **kwargs)
-
-    # The second run reads Y's null from the first run's cache.
-    assert sorted(shared.rglob("*.npy")) == sorted(cached)
-    pd.testing.assert_frame_equal(after_both, alone)
+    both = mean_average_precision(ap_scores, **kwargs)
+    alone = mean_average_precision(only_y, **kwargs)
     y_in_both = both.loc[both["group"] == "Y", "p_value"].tolist()
     assert y_in_both == alone["p_value"].tolist()
 
@@ -405,7 +398,7 @@ def test_map_pvalue_narrows_with_group_size():
     assert p["n2"] > p["n4"] > p["n8"]
 
 
-def test_map_pvalue_requires_explicit_copied_selection(tmp_path, monkeypatch):
+def test_map_pvalue_requires_explicit_copied_selection(monkeypatch):
     """Missing graphs raise without invoking copied sampling; explicit copied works."""
     rows = [("odd", 0.3, 10, 50)] * 3 + [("rep", 0.3, 2, 52)] * 3
 
@@ -421,7 +414,6 @@ def test_map_pvalue_requires_explicit_copied_selection(tmp_path, monkeypatch):
                 1000,
                 SEED,
                 progress_bar=False,
-                cache_dir=tmp_path,
                 null="joint",
             )
     result = get_map_pvalue(
@@ -430,7 +422,6 @@ def test_map_pvalue_requires_explicit_copied_selection(tmp_path, monkeypatch):
         1000,
         SEED,
         progress_bar=False,
-        cache_dir=tmp_path,
         null="copied",
     )
     p = result.set_index("g")["p_value"]
@@ -625,17 +616,17 @@ def run_map_entry(ap_scores, hierarchical, **kwargs):
 
 @pytest.mark.parametrize("hierarchical", [False, True])
 @pytest.mark.parametrize("null", ["permutation", "joint", "copied"])
-def test_no_valid_ap_scores_raise_under_every_null(null, hierarchical, tmp_path):
+def test_no_valid_ap_scores_raise_under_every_null(null, hierarchical):
     """AP frames with no valid AP score or group key raise, with their pairs attached."""
     meta = query_meta()
     feats = np.random.default_rng(SEED).standard_normal((len(meta), 10))
     ap = average_precision(meta, feats, ["g"], [], [], ["g"], progress_bar=False)
     for frame in (ap.iloc[:0], ap.assign(average_precision=np.nan), ap.assign(g=None)):
         with pytest.raises(UnpairedException, match="valid AP scores"):
-            run_map_entry(frame, hierarchical, null=null, cache_dir=tmp_path)
+            run_map_entry(frame, hierarchical, null=null)
 
 
-def test_indices_keep_rows_without_sameby_values(tmp_path):
+def test_indices_keep_rows_without_sameby_values():
     """`indices` count rows missing a sameby value; only invalid APs are dropped."""
     ap = ap_frame(
         [
@@ -654,7 +645,6 @@ def test_indices_keep_rows_without_sameby_values(tmp_path):
         SEED,
         progress_bar=False,
         null="copied",
-        cache_dir=tmp_path,
     )
     assert result.set_index("g")["indices"].to_dict() == {"a": [1], "b": [2]}
 
@@ -679,21 +669,6 @@ def test_empty_input_checks_arguments_first(bad, match, hierarchical):
         run_map_entry(empty, hierarchical, **bad)
 
 
-@pytest.mark.parametrize("seed, hits", [(7, 3), (2**100 + 17, 1)])
-def test_default_copied_pvalues_reproduce_v060(tmp_path, monkeypatch, seed, hits):
-    """The default copied sampler reproduces v0.6.0 draws and uses its cache."""
-    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
-    frame = ap_frame([("g", 0.5, 1, 4)] * 2)
-
-    result = get_map_pvalue(frame, ["g"], 8, seed, False, 1, null="copied")
-
-    assert result["p_value"].tolist() == [(hits + 1) / 9]
-    cache = tmp_path / ".copairs" / f"seed{seed}" / "ns8"
-    cached = list(cache.glob("n4_k1_s*.npy"))
-    assert len(cached) == 1
-    assert np.load(cached[0]).shape == (8,)
-
-
 @pytest.mark.parametrize(
     "fn, args, keys",
     [
@@ -706,21 +681,32 @@ def test_default_copied_pvalues_reproduce_v060(tmp_path, monkeypatch, seed, hits
         ),
     ],
 )
-def test_map_entries_preserve_positional_cache_dir(tmp_path, fn, args, keys):
-    """The cache_dir, pos_pairs, null and pairs slots have their released order."""
+def test_map_options_after_max_workers_require_keywords(tmp_path, fn, args, keys):
+    """Reject old positional calls before they can bind to a different option."""
     frame = ap_frame([("g", 0.5, 1, 4)] * 2).assign(h=0)
-    positional = fn(frame, keys, *args, tmp_path / "pos", None, "copied", None)
-    keyword = fn(frame, keys, *args, cache_dir=tmp_path / "kw", null="copied")
+    with pytest.raises(TypeError, match="positional"):
+        fn(frame, keys, *args, tmp_path, None, "copied", None)
+    with pytest.raises(TypeError, match="cache_dir"):
+        fn(frame, keys, *args, cache_dir=None)
+    with pytest.raises(TypeError, match="sampler"):
+        fn(frame, keys, *args, sampler="streamed")
 
-    pd.testing.assert_frame_equal(positional, keyword)
-    assert positional["p_value"].tolist() == [4 / 9]
-    for directory in (tmp_path / "pos", tmp_path / "kw"):
-        assert len(list(directory.rglob("n4_k1_s*.npy"))) == 1
+    result = fn(
+        frame, keys, *args, pos_pairs=None, null="copied", pairs=None, backend="numpy"
+    )
+    assert result["p_value"].tolist() == [6 / 9]
 
 
-@pytest.mark.parametrize("null", ["permutation", "joint"])
-def test_other_nulls_reject_copied_streaming_options(null):
-    """Only the copied null accepts the streamed AP sampler."""
+def test_copied_scores_only_validate_explicit_backend(monkeypatch):
+    """An explicit Numba backend still requires Numba for scores-only calls."""
     frame = ap_frame([("g", 0.5, 1, 4)])
-    with pytest.raises(ValueError, match="null='copied'"):
-        get_map_pvalue(frame, ["g"], 0, null=null, sampler="streamed")
+
+    def unavailable():
+        raise ImportError("Numba is unavailable")
+
+    monkeypatch.setattr("copairs.nulls.backend._import_numba_backend", unavailable)
+    with pytest.raises(ImportError, match="Numba is unavailable"):
+        get_map_pvalue(frame, ["g"], 0, null="copied", backend="numba")
+
+    result = get_map_pvalue(frame, ["g"], 0, null="copied")
+    assert result["p_value"].isna().all()

@@ -5,6 +5,8 @@ import sys
 import numba
 import numpy as np
 
+from copairs._ap_counts import unique_ap_counts
+
 # Largest rank-list length whose harmonic numbers are tabulated at once.
 _MAX_TABLE = 2**24
 
@@ -42,6 +44,9 @@ def expected_ap_array(M: np.ndarray, N: np.ndarray) -> np.ndarray:
     """
     M = np.asarray(M, dtype=np.int64)
     N = np.asarray(N, dtype=np.int64)
+    M, N = np.broadcast_arrays(M, N)
+    if M.ndim != 1:
+        M, N = M.ravel(), N.ravel()
     L = M + N
     bad = (L < 1) | (M < 0) | (N < 0)
     if bad.any():
@@ -49,15 +54,11 @@ def expected_ap_array(M: np.ndarray, N: np.ndarray) -> np.ndarray:
         raise ValueError(f"Invalid inputs: M={M[i]}, N={N[i]}")
     if not len(L):
         return np.zeros(0)
-    # Distinct (M, L) through one 1-D key M * width + L; M <= L < width.
-    width = int(L.max()) + 1
-    if width > 2**32:  # width**2 must fit in uint64
-        raise ValueError(f"rank lists of up to 2**32 - 1 items, got {width - 1}")
-    width = np.uint64(width)
-    keys, inv = np.unique(
-        M.astype(np.uint64) * width + L.astype(np.uint64), return_inverse=True
-    )
-    Mu, Lu = (keys // width).astype(np.int64), (keys % width).astype(np.int64)
+    largest = int(L.max())
+    if largest >= 2**32:
+        raise ValueError(f"rank lists of up to 2**32 - 1 items, got {largest}")
+    Mu, Nu, inv = unique_ap_counts(M, N)
+    Lu = Mu + Nu
     # Without positives the expectation is 0, with only positives 1 (L == 1
     # included); only configurations holding both need harmonic numbers.
     mu0 = (Mu == Lu).astype(np.float64)
@@ -73,4 +74,4 @@ def expected_ap_array(M: np.ndarray, N: np.ndarray) -> np.ndarray:
 
             H = np.array([harmonic_number(int(n)) for n in Lm])
         mu0[mixed] = (1.0 / Lm) * (((Mm - 1.0) / (Lm - 1.0)) * (Lm - H) + H)
-    return mu0[inv.ravel()]
+    return mu0[inv]

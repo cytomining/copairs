@@ -171,10 +171,7 @@ def test_permutation_null_reproduces_numba_aps_of_near_ties(multi):
         pytest.fail("no seed gave near ties that the backends rank differently")
     ap = rows(ap_fn(feats, "numba"))
     for null in NULLS:
-        options = {"sampler": "streamed"} if null == "copied" else {}
-        p = mean_average_precision(ap, [sameby], null=null, **options, **NULL)[
-            "p_value"
-        ]
+        p = mean_average_precision(ap, [sameby], null=null, **NULL)["p_value"]
         assert ((p > 0) & (p <= 1)).all()
 
 
@@ -224,10 +221,7 @@ def test_kernel_ap_stages_give_numpy_pvalues(backend, null):
             ap = ap_fn(feats, b, distance="euclidean")
             if sameby == "target":
                 ap = shared_labels(ap)
-            options = {"sampler": "streamed"} if null == "copied" else {}
-            m = mean_average_precision(
-                ap, [sameby], null=null, backend="numba", **options, **NULL
-            )
+            m = mean_average_precision(ap, [sameby], null=null, backend="numba", **NULL)
             got.append(m.sort_values(sameby).reset_index(drop=True))
         pd.testing.assert_frame_equal(*got)
         assert got[0]["below_p"].any() and got[0]["p_value"].nunique() > 1

@@ -530,9 +530,10 @@ def joint_pvalues(
     ``(members, edges)`` pair (:func:`canonical_signature`) of its members'
     ``(num_pos, num_neg)`` and its positive pairs between local member
     indices. ``p_g = (1 + #{null >= thr_g}) / (null_size + 1)`` with ``thr_g``
-    from :func:`~copairs.nulls.tie_thresholds`. Nulls are generated in chunks
-    of samples and not stored, on ``backend`` (see :func:`joint_nulls`). The
-    Numba backend samples a chunk of many signatures per launch.
+    from :func:`~copairs.nulls.tie_thresholds`. NaN scores return NaN
+    p-values. Nulls are generated in chunks on ``backend`` (see
+    :func:`joint_nulls`). The Numba backend samples a chunk of many
+    signatures per launch.
     """
     thr = tie_thresholds(scores)
     sig_ix = np.asarray(sig_ix, dtype=np.int64)
@@ -568,7 +569,9 @@ def joint_pvalues(
         for r, s in enumerate(sigs):
             groups = order[ptr[s] : ptr[s + 1]]
             counts[groups] += size - np.searchsorted(null[r], thr[groups], side="left")
-    return (counts + 1) / (null_size + 1)
+    pvals = (counts + 1) / (null_size + 1)
+    pvals[np.isnan(np.asarray(scores, dtype=np.float64))] = np.nan
+    return pvals
 
 
 def group_signatures(groups, num_pos, num_neg, profile=None, pos_pairs=None):

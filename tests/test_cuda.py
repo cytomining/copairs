@@ -56,17 +56,15 @@ CALLS = [
     "nulls.ap_pvalues([0.5], [0], [[2, 5]], 4, 0, backend='cuda')",
     "nulls.map_pvalues([0.5], [0, 1], [0], [1], [[2, 5]], 4, 0, backend='cuda')",
     "compute.get_null_dists(np.array([[2, 10]]), 10, 0, progress_bar=False,"
-    " sampler='streamed', backend='cuda')",
-    "compute.get_null_dists(np.array([[0, 10]]), 10, 0,"
-    " sampler='streamed', backend='cuda')",
+    " backend='cuda')",
+    "compute.get_null_dists(np.array([[0, 10]]), 10, 0, backend='cuda')",
     "compute.p_values(np.array([0.5]), [[2, 10]], 10, 0, progress_bar=False,"
-    " sampler='streamed', backend='cuda')",
-    "compute.p_values(np.array([]), np.empty((0, 2)), 10, 0,"
-    " sampler='streamed', backend='cuda')",
+    " backend='cuda')",
+    "compute.p_values(np.array([]), np.empty((0, 2)), 10, 0, backend='cuda')",
     "mean_average_precision(FRAME, ['g'], 10, 0.05, 0, progress_bar=False,"
-    " null='copied', sampler='streamed', backend='cuda')",
+    " null='copied', backend='cuda')",
     "mean_average_precision(FRAME.iloc[:0], ['g'], 10, 0.05, 0, null='copied',"
-    " sampler='streamed', backend='cuda')",
+    " backend='cuda')",
 ]
 META = pd.DataFrame({"l": list("aabb"), "p": list("xyxy")})
 LABELS = META.assign(l=[["a"], ["a", "b"], ["b"], ["b"]])
@@ -76,10 +74,10 @@ AP_CALLS = [
     " backend='cuda')",
 ]
 if all(importlib.util.find_spec(name) for name in ("numba", "llvmlite")):
-    from copairs import fastap
+    from copairs.fastap.draws import _draw_average_precisions
 
     AP_CALLS.append(
-        "fastap.draw_average_precisions(np.eye(4), [[0, 1]], [[2, 3]], backend='cuda')"
+        "_draw_average_precisions(np.eye(4), [[0, 1]], [[2, 3]], backend='cuda')"
     )
 
 
@@ -107,20 +105,27 @@ def test_cuda_without_cupy_names_the_extra():
     assert result.returncode == 0, result.stderr
 
 
-def test_cuda_requires_streamed_sampler(monkeypatch):
-    """Public legacy sampler calls reject CUDA before probing the device."""
+def test_cuda_rejects_removed_sampler_argument(monkeypatch):
+    """The removed sampler argument raises before any CUDA probe."""
 
     def unexpected_probe():
-        pytest.fail("The legacy sampler should reject CUDA before probing it")
+        pytest.fail("Invalid sampler argument should raise before probing CUDA")
 
     monkeypatch.setattr(backend, "_import_cuda_backend", unexpected_probe)
-    with pytest.raises(ValueError, match="backend='cuda' requires sampler='streamed'"):
-        compute.get_null_dists(CONFS, 10, 0, backend="cuda")
-    with pytest.raises(ValueError, match="backend='cuda' requires sampler='streamed'"):
-        compute.p_values([0.5], [[2, 5]], 10, 0, backend="cuda")
-    with pytest.raises(ValueError, match="backend='cuda' requires sampler='streamed'"):
+    with pytest.raises(TypeError, match="sampler"):
+        compute.get_null_dists(CONFS, 10, 0, sampler="legacy", backend="cuda")
+    with pytest.raises(TypeError, match="sampler"):
+        compute.p_values([0.5], [[2, 5]], 10, 0, sampler="legacy", backend="cuda")
+    with pytest.raises(TypeError, match="sampler"):
         mean_average_precision(
-            pd.DataFrame(), ["g"], 10, 0.05, 0, null="copied", backend="cuda"
+            pd.DataFrame(),
+            ["g"],
+            10,
+            0.05,
+            0,
+            null="copied",
+            sampler="legacy",
+            backend="cuda",
         )
 
 
@@ -541,7 +546,6 @@ def test_auto_never_runs_cuda(host_cuda):
             "n_total_pairs": 10,
         }
     )
-    public = dict(progress_bar=False, sampler="streamed")
     for backend_name, use_gpu in (("auto", False), ("cuda", True)):
         for fn, args, options in (
             (compute.get_null_dists, (confs, 50, 1), {}),
@@ -549,7 +553,7 @@ def test_auto_never_runs_cuda(host_cuda):
             (mean_average_precision, (frame, ["g"], 200, 0.05, 1), {"null": "copied"}),
         ):
             host_cuda.calls = 0
-            fn(*args, **options, backend=backend_name, **public)
+            fn(*args, **options, backend=backend_name, progress_bar=False)
             assert bool(host_cuda.calls) == use_gpu, (fn.__name__, backend_name)
 
 
@@ -607,10 +611,9 @@ def test_cuda_nulls_sampled_within_budget(monkeypatch, budget):
         assert max(sizes) <= max(budget, np.dtype(dtype).itemsize), sizes
         assert sum(sizes) == expected.nbytes
         assert (len(launches) > 1) == (budget < expected.nbytes)
-    public = dict(progress_bar=False, sampler="streamed")
-    expected = compute.get_null_dists(confs, 40, 3, backend="numpy", **public)
+    expected = compute.get_null_dists(confs, 40, 3, backend="numpy", progress_bar=False)
     launches.clear()
-    got = compute.get_null_dists(confs, 40, 3, backend="cuda", **public)
+    got = compute.get_null_dists(confs, 40, 3, backend="cuda", progress_bar=False)
     np.testing.assert_array_equal(got, expected)
     assert launches
     assert np.isnan(got[-1]).all()

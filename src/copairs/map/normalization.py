@@ -5,6 +5,7 @@ from typing import Tuple, Union, Literal
 import numpy as np
 
 from copairs._backend import kernels
+from copairs._ap_counts import unique_ap_counts
 
 
 def harmonic_number(n: int) -> float:
@@ -92,11 +93,11 @@ def normalize_ap(
     eps : float
         Small epsilon to avoid division by zero when μ₀ ≈ 1.
     backend : {"numpy", "numba", "cuda"}
-        ``"numpy"`` (default) evaluates :func:`expected_ap` for each score.
-        ``"numba"`` (install ``copairs[numba]``) evaluates each distinct
-        ``(M, N)`` once, with harmonic numbers from one table; results are
-        equal bit for bit. ``"cuda"`` has no GPU kernels here and runs as
-        ``"numba"``.
+        Both CPU engines evaluate each distinct ``(M, N)`` once per call.
+        ``"numpy"`` (default) uses :func:`expected_ap`. ``"numba"`` (install
+        ``copairs[numba]``) tabulates harmonic numbers for supported rank-list
+        lengths. These backends give bitwise-identical results. ``"cuda"`` runs
+        this step on Numba.
 
     Returns
     -------
@@ -133,13 +134,17 @@ def normalize_ap(
     M = np.broadcast_to(M.reshape(len(M)), len(ap))
     N = np.broadcast_to(N.reshape(len(N)), len(ap))
 
-    # Compute expected AP for each configuration, one per row of ap
     if fastap is not None:
-        mu0 = fastap.expected_ap_array(M, N).reshape((-1,) + (1,) * (ap.ndim - 1))
+        mu0 = fastap.expected_ap_array(M, N)
     else:
-        mu0 = np.zeros_like(ap, dtype=float)
-        for i in range(len(ap)):
-            mu0[i] = expected_ap(int(M[i]), int(N[i]))
+        positives, negatives, inverse = unique_ap_counts(M, N)
+        baselines = np.fromiter(
+            (expected_ap(int(m), int(n)) for m, n in zip(positives, negatives)),
+            dtype=float,
+            count=len(positives),
+        )
+        mu0 = baselines[inverse]
+    mu0 = mu0.reshape((-1,) + (1,) * (ap.ndim - 1))
 
     # Normalize: (AP - μ₀) / (1 - μ₀)
     # Use eps to avoid division by zero when μ₀ ≈ 1

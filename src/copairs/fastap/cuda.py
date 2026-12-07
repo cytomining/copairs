@@ -357,7 +357,7 @@ _SOURCE = _cuda.PRELUDE + _PAIR_KERNELS + _DRAW_KERNEL
 
 
 def draw_aps(x: np.ndarray, idx: np.ndarray, k: int, budget_bytes: int) -> np.ndarray:
-    """``backend="cuda"`` of :func:`copairs.fastap.draw_average_precisions`.
+    """``backend="cuda"`` of :func:`copairs.fastap.draws._draw_average_precisions`.
 
     Takes the arguments of :func:`copairs.fastap.draws.draw_aps`, which
     scores draws of more than ``_MAX_DRAW_QUERIES`` queries on Numba. Each

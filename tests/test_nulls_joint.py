@@ -1,12 +1,13 @@
 """Tests for the joint mAP null (copairs.nulls.joint)."""
 
 import math
+import tracemalloc
 
 import numpy as np
 import pytest
 from scipy import stats
 
-from copairs import nulls, compute
+from copairs import nulls
 from copairs.nulls import joint, common, permutation
 from copairs.nulls import backend as backend_module
 from copairs._backend import cpu_backends
@@ -165,6 +166,43 @@ def test_numba_samples_batches_of_signatures(batch_bytes, monkeypatch):
     assert launches == batches * 3
 
 
+def test_numba_joint_scratch_ignores_unselected_signature():
+    """Allocating scratch for a selected signature uses its own counts."""
+    numba = pytest.importorskip("numba")
+    small = joint.canonical_signature([(1, 29)], [])
+    n_edges = 4096
+    large = joint.canonical_signature(
+        [(1_000_000, 0)] + [(1, 29)] * n_edges,
+        [(0, i) for i in range(1, n_edges + 1)],
+    )
+    plans = [
+        joint.joint_plan(signatures, 7) for signatures in ([small], [large, small])
+    ]
+    rows = slice(-1, None)
+    expected = joint.joint_nulls(plans[0], 4, rows=rows, backend="numpy")
+
+    def measure(plan):
+        tracemalloc.start()
+        try:
+            samples = joint.joint_nulls(plan, 4, rows=rows, backend="numba")
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        np.testing.assert_array_equal(samples, expected)
+        return peak
+
+    previous_threads = numba.get_num_threads()
+    numba.set_num_threads(1)
+    try:
+        for plan in plans:
+            joint.joint_nulls(plan, 4, rows=rows, backend="numba")
+        small_peak, expanded_peak = (measure(plan) for plan in plans)
+    finally:
+        numba.set_num_threads(previous_threads)
+    # Allow call overhead, well below either unselected scratch array's size.
+    assert expanded_peak <= small_peak + 8192, (small_peak, expanded_peak)
+
+
 @pytest.mark.parametrize(
     "rows", [slice(None, None, 2), slice(None, None, -1), slice(5, 1, -2), slice(1, 3)]
 )
@@ -261,6 +299,21 @@ def test_pvalue_hits_match_scalar_draws(backend, monkeypatch):
     np.testing.assert_array_equal(p, (hits + 1) / 401)
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_joint_pvalues_preserve_missing_observations(backend):
+    """Missing scores preserve NaN and leave the finite result independent."""
+    signature = joint.canonical_signature([(2, 29)], [])
+    scores = np.array([np.nan, 0.5])
+    args = ([signature], 999, 1)
+    got = joint.joint_pvalues(scores, [0, 0], *args, backend=backend)
+    reference = joint.joint_pvalues(scores, [0, 0], *args, backend="numpy")
+    np.testing.assert_array_equal(np.isnan(got), [True, False])
+    np.testing.assert_array_equal(got, reference)
+    np.testing.assert_array_equal(
+        got[1:], joint.joint_pvalues(scores[1:], [0], *args, backend=backend)
+    )
+
+
 def test_log_is_accurate_and_vectorizes_exactly():
     """The series logarithm is within a few ulp and identical elementwise."""
     rng = np.random.default_rng(0)
@@ -299,8 +352,8 @@ def test_binomial_matches_scipy(n, p):
 @pytest.mark.parametrize("conf", [(3, 100), (1, 30), (20, 50)])
 def test_singleton_is_the_ap_null(conf):
     """A group of one member follows the AP null of its configuration."""
-    got = null_of([conf], [], 200_000).astype(np.float32)  # random_ap's precision
-    ref = compute.random_ap(200_000, conf[0], conf[0] + conf[1], seed=1)
+    got = null_of([conf], [], 200_000)
+    ref = ap_nulls([[conf[0], conf[0] + conf[1]]], 200_000, seed=1, dtype=np.float64)[0]
     assert stats.ks_2samp(got, ref).pvalue > 1e-3
 
 
