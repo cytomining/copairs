@@ -909,3 +909,37 @@ def test_forked_child_finds_no_gpu():
         backends, null = pool.apply_async(_child_backend).get(timeout=300)
     assert "cuda" not in backends
     np.testing.assert_array_equal(null, expected)
+
+
+@needs_cupy
+def test_cuda_ap_chunks_within_budget_for_float64_host_sims(monkeypatch):
+    """Host float64 similarities fit the same negative chunk budget as float32."""
+    pytest.importorskip("numba")
+    from copairs.fastap import cuda
+
+    _, launches = fake_gpu(monkeypatch)
+    rank_keys = cuda.rank_keys
+    scratch_bytes = []
+
+    def record_rank_keys(sims, xp):
+        keys = rank_keys(sims, xp)
+        scratch_bytes.append(sims.nbytes + keys.nbytes)
+        return keys
+
+    monkeypatch.setattr(cuda, "rank_keys", record_rank_keys)
+    pos = np.array([[0, 1]])
+    neg = np.array([[0, 2], [0, 3], [1, 2], [1, 3], [1, 4]])
+    neg_sims = np.linspace(0, 1, len(neg), dtype=np.float64)
+    budget = 32
+    cuda.ap_from_pairs(pos, neg, [0.5], neg_sims, budget_bytes=budget)
+
+    chunks = [args[:2] for name, args in launches if name == "negative_hist"]
+    assert [len(pairs) for pairs, _ in chunks] == [2, 2, 1]
+    held = [
+        pairs.nbytes + nbytes
+        for (pairs, _), nbytes in zip(chunks, scratch_bytes[1:], strict=True)
+    ]
+    assert max(held) <= budget, held
+    np.testing.assert_array_equal(
+        np.concatenate([keys for _, keys in chunks]), rank_keys(neg_sims)
+    )

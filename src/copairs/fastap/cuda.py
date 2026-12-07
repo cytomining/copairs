@@ -224,10 +224,10 @@ def _pair_sims(sims, pairs, given):
 
 
 def _chunk_sims(sims, start: int, device_pairs):
-    """Similarities of ``device_pairs``, pairs ``start:`` of ``sims``, on the GPU."""
+    """Float32 similarities of ``device_pairs``, starting at ``start``, on the GPU."""
     if isinstance(sims, DeviceSims):
         return sims.of(device_pairs)
-    return cp.asarray(sims[start : start + len(device_pairs)])
+    return cp.asarray(sims[start : start + len(device_pairs)], dtype=cp.float32)
 
 
 def ap_from_pairs(
