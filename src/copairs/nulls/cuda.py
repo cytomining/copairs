@@ -34,11 +34,10 @@ import numpy as np
 
 from copairs import _cuda
 from copairs.nulls import sampler
-from copairs.nulls.common import split_segments, segment_batches
+from copairs.nulls.common import chunks, split_segments, segment_batches
 from copairs.nulls.pvalues import _GROUP_WORK_ROWS
 
 cp = _cuda.cp
-host = _cuda.host
 
 # Gaps the float32 loop steps before it replays the float64 product. Its band
 # covers the worst-case rounding below this many steps; unlike the bound itself
@@ -246,13 +245,13 @@ def plan_on_device(plan):
     )
 
 
-def ap_nulls(plan, start: int, size: int, dtype):
+def ap_nulls(plan, size: int, start: int, dtype):
     """``(n_conf, size)`` CuPy array of samples ``start..start + size - 1``.
 
-    ``plan`` is a :func:`copairs.nulls.sampler.null_plan`, on the host or from
+    ``plan`` is a :func:`copairs.nulls.sampler.null_plan` from
     :func:`plan_on_device`.
     """
-    num_pos, total, k0, k1 = plan_on_device(plan)
+    num_pos, total, k0, k1 = plan
     n_conf = len(num_pos)
     out = cp.empty((n_conf, size), dtype=dtype)
     if out.size == 0:
@@ -273,7 +272,7 @@ def ap_nulls(plan, start: int, size: int, dtype):
     return out
 
 
-def ap_nulls_to_host(plan, start: int, size: int, dtype, budget_bytes: int):
+def ap_nulls_to_host(plan, size: int, start: int, dtype, budget_bytes: int):
     """:func:`ap_nulls` as a NumPy array, sampled on the GPU chunk by chunk.
 
     Each chunk holds at most ``budget_bytes`` of samples on the GPU (at least
@@ -288,9 +287,8 @@ def ap_nulls_to_host(plan, start: int, size: int, dtype, budget_bytes: int):
     rows = max(1, budget_bytes // (dtype.itemsize * cols)) if cols == size else 1
     for r in range(0, n_conf, rows):
         part = tuple(a[r : r + rows] for a in plan)
-        for s in range(0, size, cols):
-            n = min(cols, size - s)
-            ap_nulls(part, start + s, n, dtype).get(out=out[r : r + rows, s : s + n])
+        for s, n in chunks(size, cols):
+            ap_nulls(part, n, start + s, dtype).get(out=out[r : r + rows, s : s + n])
     return out
 
 
@@ -372,7 +370,7 @@ def group_counts(ptr, conf_ix, conf_cnt, n_group, thr, counts, size):
         on_device = _groups_on_device(ptr, *groups, thr, 0, len(thr))
         hits = cp.zeros(len(thr), dtype=cp.uint64)
         yield lambda null: _group_ge(null, on_device, hits)
-        counts += host(hits).astype(np.int64)
+        counts += hits.get().astype(np.int64)
         return
 
     def count(null):
@@ -380,7 +378,7 @@ def group_counts(ptr, conf_ix, conf_cnt, n_group, thr, counts, size):
             if whole:
                 hits = cp.zeros(g1 - g0, dtype=cp.uint64)
                 _group_ge(null, _groups_on_device(ptr, *groups, thr, g0, g1), hits)
-                counts[g0:g1] += host(hits).astype(np.int64)
+                counts[g0:g1] += hits.get().astype(np.int64)
                 del hits
             else:
                 counts[g0] += _large_group_ge(null, ptr, *groups, thr, g0, work)
@@ -451,7 +449,7 @@ def _large_group_ge(null, ptr, conf_ix, conf_cnt, n_group, thr, g, work_bytes):
         (_cuda.BLOCK,),
         (acc, np.int64(size), np.int64(n_group[g]), np.float64(thr[g]), hits),
     )
-    return int(host(hits)[0])
+    return int(hits.get()[0])
 
 
 _COUNT_KERNELS = r"""
@@ -527,5 +525,5 @@ def count_ge(null, thr, ptr, counts, budget_bytes: int):
         _cuda.kernel(_COUNT_GE, "suffix_add")(
             _cuda.grid(int(n_seg)), (_cuda.BLOCK,), (seg, n_seg, hist, part)
         )
-        counts[lo:hi] += host(part)
+        counts[lo:hi] += part.get()
         del args, seg, hist, part

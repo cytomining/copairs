@@ -85,10 +85,7 @@ def _prepare(
     plan = null_plan(confs, resolve_seed(seed))
     if backend == "cuda":
         cuda = _import_cuda_backend()
-
-        def sample(plan, size, start):
-            return cuda.ap_nulls(plan, start, size, np.float64)
-
+        sample = partial(cuda.ap_nulls, dtype=np.float64)
         count_ge = partial(cuda.count_ge, budget_bytes=budget_bytes)
         steps = _Steps(cuda.plan_on_device(plan), sample, count_ge, cuda.group_counts)
         return thr, conf_ix, null_size, steps

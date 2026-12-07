@@ -378,12 +378,9 @@ def ap_nulls(
     """
     plan = null_plan(confs, seed)
     backend = resolve_backend(backend, "ap_nulls")
-    if backend == "cuda":
-        # Sampled within DEFAULT_BUDGET of GPU memory at a time.
-        return _import_cuda_backend().ap_nulls_to_host(
-            plan, start, null_size, _check_dtype(dtype), DEFAULT_BUDGET
-        )
-    return _ap_nulls(plan, null_size, start, backend, dtype)
+    return _ap_nulls(
+        plan, null_size, start, backend, dtype, budget_bytes=DEFAULT_BUDGET
+    )
 
 
 def _ap_nulls(
@@ -402,8 +399,16 @@ def _ap_nulls(
     sized so the blocks in flight keep their temporaries within
     ``budget_bytes``; the output is allocated on top of that. The Numba
     backend runs on Numba's threads. Samples do not depend on the threads.
+    The CUDA backend holds at most ``budget_bytes`` of samples on the GPU at
+    a time.
     """
-    dtype = _check_dtype(dtype)
+    dtype = np.dtype(dtype)
+    if dtype not in (np.float32, np.float64):
+        raise ValueError(f"dtype must be float32 or float64, got {dtype}")
+    if backend == "cuda":
+        return _import_cuda_backend().ap_nulls_to_host(
+            plan, null_size, start, dtype, budget_bytes
+        )
     num_pos, total, k0, k1 = plan
     out = np.empty((len(num_pos), null_size), dtype=dtype)
     if backend == "numba":
@@ -433,14 +438,6 @@ def _ap_nulls(
         with ThreadPoolExecutor(min(workers, len(tasks))) as ex:
             list(ex.map(sample, tasks))
     return out
-
-
-def _check_dtype(dtype) -> np.dtype:
-    """``dtype`` as a NumPy dtype; ValueError unless float32 or float64."""
-    dtype = np.dtype(dtype)
-    if dtype not in (np.float32, np.float64):
-        raise ValueError(f"dtype must be float32 or float64, got {dtype}")
-    return dtype
 
 
 def _numpy_workers() -> int:

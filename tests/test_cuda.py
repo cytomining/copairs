@@ -481,12 +481,12 @@ class _HostCuda:
     def plan_on_device(self, plan):
         return plan
 
-    def ap_nulls(self, plan, start, size, dtype):
+    def ap_nulls(self, plan, size, start, dtype):
         self.calls += 1
         return sampler._ap_nulls(plan, size, start, "numpy", dtype)
 
-    def ap_nulls_to_host(self, plan, start, size, dtype, budget_bytes):
-        return self.ap_nulls(plan, start, size, dtype)
+    def ap_nulls_to_host(self, plan, size, start, dtype, budget_bytes):
+        return self.ap_nulls(plan, size, start, dtype)
 
     def count_ge(self, null, thr, ptr, counts, budget_bytes):
         pvalues._count_ge_host(null, thr, ptr, counts)

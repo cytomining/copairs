@@ -166,23 +166,16 @@ def fake_gpu(monkeypatch, kernels=None):
 
         return launch
 
-    def host(x):
-        return x.get() if isinstance(x, DeviceArray) else np.asarray(x)
-
     for name, value in (
         ("cp", cp),
         ("kernel", kernel),
         ("grid", lambda *args, **kwargs: (1,)),
-        ("is_device_array", lambda x: isinstance(x, DeviceArray)),
-        ("host", host),
         ("usable", lambda: True),
         ("require", lambda: None),
     ):
         monkeypatch.setattr(_cuda, name, value)
     for module in modules:
         monkeypatch.setattr(module, "cp", cp)
-        if hasattr(module, "host"):
-            monkeypatch.setattr(module, "host", host)
     return cp, launches
 
 

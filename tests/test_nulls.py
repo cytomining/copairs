@@ -23,10 +23,10 @@ from tests.helpers import (
     brute_group_nulls,
     brute_map_pvalues,
 )
+from tests.markers import HAS_NUMBA
 from copairs.map.normalization import expected_ap
 
 BACKENDS = nulls.available_backends()
-HAS_NUMBA = importlib.util.find_spec("numba") is not None
 CONFS = np.array(
     [[1, 1], [1, 7], [2, 2], [3, 10], [5, 20], [9, 49], [40, 45], [99, 1099], [3, 1000]]
 )
