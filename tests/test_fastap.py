@@ -22,6 +22,7 @@ from copairs.map import multilabel, average_precision
 from tests.helpers import run_isolated, simulate_random_dframe
 from copairs.fastap import draws, ranking, similarity
 from copairs.fastap import multilabel as fast_multilabel
+from copairs.fastap.draws import _draw_average_precisions
 from copairs.map.average_precision import build_rank_lists
 
 
@@ -351,6 +352,13 @@ def reference_draw_ap(query, reference):
     return (np.arange(1, k, dtype=np.float64) / (rel_k + 1)).mean(axis=1)
 
 
+def test_draw_helper_is_private():
+    """The draw helper is absent from the public package and module names."""
+    assert "draw_average_precisions" not in fastap.__all__
+    assert not hasattr(fastap, "draw_average_precisions")
+    assert not hasattr(draws, "draw_average_precisions")
+
+
 @pytest.mark.parametrize("k,m,ties", [(2, 5, False), (10, 40, False), (25, 100, True)])
 def test_draw_average_precisions(k, m, ties):
     """Batched draw APs equal fully sorted rank lists."""
@@ -364,7 +372,7 @@ def test_draw_average_precisions(k, m, ties):
     expected = np.stack(
         [reference_draw_ap(feats[q], feats[r]) for q, r in zip(queries, refs)]
     )
-    got = fastap.draw_average_precisions(
+    got = _draw_average_precisions(
         feats, queries, refs, budget_bytes=4 * (k + m) * 100 * 7
     )
     np.testing.assert_allclose(got, expected, rtol=1e-12, atol=1e-15)
@@ -389,7 +397,7 @@ def exact_draws(case, rng):
 def test_draw_average_precisions_match_average_precision(case):
     """Draw APs equal average_precision(backend="numba") on the same rank lists."""
     feats, draws, k = exact_draws(case, np.random.default_rng(8))
-    got = fastap.draw_average_precisions(
+    got = _draw_average_precisions(
         feats, [r[:k] for r in draws], [r[k:] for r in draws]
     )
     for draw, ap in zip(draws, got):
@@ -408,11 +416,11 @@ def test_draw_average_precisions_validation():
     """Too few queries, mismatched draws and degenerate features raise."""
     feats = np.eye(4, dtype=np.float32)
     with pytest.raises(ValueError, match="at least 2 queries"):
-        fastap.draw_average_precisions(feats, [[0]], [[1, 2]])
+        _draw_average_precisions(feats, [[0]], [[1, 2]])
     with pytest.raises(ValueError, match="n_draws"):
-        fastap.draw_average_precisions(feats, [[0, 1]], [[2], [3]])
+        _draw_average_precisions(feats, [[0, 1]], [[2], [3]])
     with pytest.raises(ValueError, match="zero-norm"):
-        fastap.draw_average_precisions(np.zeros((4, 2)), [[0, 1]], [[2, 3]])
+        _draw_average_precisions(np.zeros((4, 2)), [[0, 1]], [[2, 3]])
 
 
 @pytest.mark.parametrize("bad", [-1, 4])
@@ -420,9 +428,9 @@ def test_draw_average_precisions_index_range(bad):
     """Indices outside feats raise instead of wrapping to other rows."""
     feats = np.eye(4, dtype=np.float32)
     with pytest.raises(ValueError, match="rows of feats"):
-        fastap.draw_average_precisions(feats, [[0, bad]], [[2, 3]])
+        _draw_average_precisions(feats, [[0, bad]], [[2, 3]])
     with pytest.raises(ValueError, match="rows of feats"):
-        fastap.draw_average_precisions(feats, [[0, 1]], [[2, bad]])
+        _draw_average_precisions(feats, [[0, 1]], [[2, bad]])
 
 
 @pytest.mark.parametrize("bad", [-0.5, 1.5])
@@ -430,16 +438,16 @@ def test_draw_average_precisions_requires_integer_indices(bad):
     """The draw path rejects fractional indices instead of rounding them."""
     feats = np.eye(4, dtype=np.float32)
     with pytest.raises(ValueError, match="integer row indices"):
-        fastap.draw_average_precisions(feats, [[0, bad]], [[2, 3]])
+        _draw_average_precisions(feats, [[0, bad]], [[2, 3]])
     with pytest.raises(ValueError, match="integer row indices"):
-        fastap.draw_average_precisions(feats, [[0, 1]], [[2, bad]])
+        _draw_average_precisions(feats, [[0, 1]], [[2, bad]])
 
 
 def test_draw_average_precisions_accepts_empty_reference_lists():
     """Empty reference lists need no dtype, and unsigned queries stay valid."""
     feats = np.eye(2, dtype=np.float32)
     queries = np.array([[0, 1], [1, 0]], dtype=np.uint64)
-    got = fastap.draw_average_precisions(feats, queries, [[], []])
+    got = _draw_average_precisions(feats, queries, [[], []])
     np.testing.assert_array_equal(got, [[1.0, 1.0], [1.0, 1.0]])
 
 
@@ -449,8 +457,8 @@ def test_draw_average_precisions_budget_for_one_draw():
     args = (feats, [[0, 1]], [[2, 3]])
     budget = 4 * (2 + 2) * (feats.shape[1] + 2)
     with pytest.raises(ValueError, match="one draw"):
-        fastap.draw_average_precisions(*args, budget_bytes=budget - 1)
-    got = fastap.draw_average_precisions(*args, budget_bytes=np.int64(budget))
+        _draw_average_precisions(*args, budget_bytes=budget - 1)
+    got = _draw_average_precisions(*args, budget_bytes=np.int64(budget))
     np.testing.assert_array_equal(got, [[1.0, 1.0]])
 
 
@@ -458,25 +466,19 @@ def test_draw_average_precisions_budget_for_one_draw():
 def test_draw_average_precisions_requires_positive_budget(budget):
     """A nonpositive byte budget is invalid."""
     with pytest.raises(ValueError, match="budget_bytes must be positive"):
-        fastap.draw_average_precisions(
-            np.eye(4), [[0, 1]], [[2, 3]], budget_bytes=budget
-        )
+        _draw_average_precisions(np.eye(4), [[0, 1]], [[2, 3]], budget_bytes=budget)
 
 
 def test_draw_average_precisions_requires_integer_budget():
     """A fractional byte budget is invalid."""
     with pytest.raises(TypeError):
-        fastap.draw_average_precisions(
-            np.eye(4), [[0, 1]], [[2, 3]], budget_bytes=100.5
-        )
+        _draw_average_precisions(np.eye(4), [[0, 1]], [[2, 3]], budget_bytes=100.5)
 
 
 def test_draw_average_precisions_without_draws():
     """An empty batch needs no space for gathered inputs or similarities."""
     indices = np.empty((0, 2), dtype=np.int64)
-    got = fastap.draw_average_precisions(
-        np.zeros((4, 4)), indices, indices, budget_bytes=1
-    )
+    got = _draw_average_precisions(np.zeros((4, 4)), indices, indices, budget_bytes=1)
     assert got.shape == (0, 2)
     assert got.dtype == np.float64
 
@@ -487,10 +489,10 @@ def test_draw_average_precisions_large_norms():
     feats = rng.normal(size=(40, 16)).astype(np.float32)
     queries = np.stack([rng.choice(40, 5, replace=False) for _ in range(10)])
     refs = np.stack([rng.choice(40, 20, replace=False) for _ in range(10)])
-    expected = fastap.draw_average_precisions(feats, queries, refs)
+    expected = _draw_average_precisions(feats, queries, refs)
     big = feats.copy()
     big[::2] *= np.float32(2.0**66)  # exact scaling; squares exceed float32
-    got = fastap.draw_average_precisions(big, queries, refs)
+    got = _draw_average_precisions(big, queries, refs)
     np.testing.assert_array_equal(got, expected)
 
 
@@ -501,8 +503,8 @@ def test_draw_average_precisions_float64_beyond_float32(scale):
     feats = rng.normal(size=(40, 16))
     queries = np.stack([rng.choice(40, 5, replace=False) for _ in range(10)])
     refs = np.stack([rng.choice(40, 20, replace=False) for _ in range(10)])
-    expected = fastap.draw_average_precisions(feats, queries, refs)
-    got = fastap.draw_average_precisions(feats * scale, queries, refs)
+    expected = _draw_average_precisions(feats, queries, refs)
+    got = _draw_average_precisions(feats * scale, queries, refs)
     np.testing.assert_array_equal(got, expected)
 
 
@@ -522,10 +524,10 @@ def test_draw_average_precisions_chunks_do_not_overlap():
         q = np.stack([rng.choice(50, k, replace=False) for _ in range(n_draws)])
         r = np.stack([rng.choice(50, m, replace=False) for _ in range(n_draws)])
         args = (feats, q, r)
-        fastap.draw_average_precisions(*args, normalized=True, budget_bytes=budget)
+        _draw_average_precisions(*args, normalized=True, budget_bytes=budget)
         tracemalloc.start()
         try:
-            fastap.draw_average_precisions(*args, normalized=True, budget_bytes=budget)
+            _draw_average_precisions(*args, normalized=True, budget_bytes=budget)
             return tracemalloc.get_traced_memory()[1]
         finally:
             tracemalloc.stop()
@@ -541,7 +543,7 @@ def test_draw_average_precisions_nonfinite_normalized():
     feats = np.eye(4, dtype=np.float32)
     feats[1, 0] = np.nan
     with pytest.raises(ValueError, match="non-finite"):
-        fastap.draw_average_precisions(feats, [[0, 1]], [[2, 3]], normalized=True)
+        _draw_average_precisions(feats, [[0, 1]], [[2, 3]], normalized=True)
 
 
 @pytest.mark.parametrize("normalized", [False, True])
@@ -556,12 +558,12 @@ def test_draw_average_precisions_touch_only_drawn_rows(normalized):
         feats /= np.linalg.norm(feats, axis=1, keepdims=True)
     queries = rng.choice(len(feats), size=(20, 4))
     refs = rng.choice(len(feats), size=(20, 30))
-    expected = fastap.draw_average_precisions(
-        fastap.draws.unit_rows(feats, normalized), queries, refs, normalized=True
+    expected = _draw_average_precisions(
+        draws.unit_rows(feats, normalized), queries, refs, normalized=True
     )
     tracemalloc.start()
     try:
-        got = fastap.draw_average_precisions(feats, queries, refs, normalized)
+        got = _draw_average_precisions(feats, queries, refs, normalized)
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
@@ -575,10 +577,10 @@ def test_draw_average_precisions_check_drawn_rows():
     feats[1] = 0
     feats[4, 0] = np.nan
     with pytest.raises(ValueError, match="zero-norm"):
-        fastap.draw_average_precisions(feats, [[0, 1]], [[2, 3]])
+        _draw_average_precisions(feats, [[0, 1]], [[2, 3]])
     with pytest.raises(ValueError, match="non-finite"):
-        fastap.draw_average_precisions(feats, [[0, 2]], [[4, 3]], normalized=True)
-    got = fastap.draw_average_precisions(feats, [[0, 2]], [[3, 5]])
+        _draw_average_precisions(feats, [[0, 2]], [[4, 3]], normalized=True)
+    got = _draw_average_precisions(feats, [[0, 2]], [[3, 5]])
     np.testing.assert_array_equal(got, [[1.0, 1.0]])
 
 
@@ -588,7 +590,6 @@ _CACHE_PROBE = """
 import sys, json
 import numpy as np
 import copairs
-from copairs import fastap
 from copairs.fastap import draws, multilabel
 
 assert copairs.__file__.startswith(sys.argv[1]), copairs.__file__
@@ -600,7 +601,7 @@ pos = np.array([[0, 1], [1, 2], [2, 3], [0, 3]])
 neg = np.array([[0, 4], [1, 5], [2, 6], [3, 7], [0, 5]])
 pos_sims, neg_sims = rng.random(4), rng.random(5)
 out = {
-    "draws": fastap.draw_average_precisions(feats, queries, refs).tolist(),
+    "draws": draws._draw_average_precisions(feats, queries, refs).tolist(),
     "multilabel": multilabel.multilabel_ap(pos, pos_sims, [2, 2], neg, neg_sims, 8)[
         2
     ].tolist(),
@@ -682,7 +683,7 @@ def test_ap_stage_kernels_hold_the_shared_launch_lock(monkeypatch):
         progress_bar=False, backend="numba",
     )  # fmt: skip
     matching.find_pairs_multilabel(meta, [], ["labels"], "labels", backend="numba")
-    fastap.draw_average_precisions(feats, [[0, 1], [2, 3]], [[4, 5, 6], [7, 8, 9]])
+    _draw_average_precisions(feats, [[0, 1], [2, 3]], [[4, 5, 6], [7, 8, 9]])
     assert len(dispatchers) == 8
     assert launches == {name: {True} for name in dispatchers}
 

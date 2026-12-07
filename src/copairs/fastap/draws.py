@@ -93,7 +93,7 @@ def _chunk(n_draws: int, k: int, m: int, d: int, budget_bytes: int) -> int:
     return max(1, min(n_draws, budget_bytes // per_draw))
 
 
-def draw_average_precisions(
+def _draw_average_precisions(
     feats,
     queries,
     references,

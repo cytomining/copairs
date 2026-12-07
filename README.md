@@ -230,8 +230,6 @@ ap = copairs.map.average_precision(meta, feats, ..., backend="numba")
   numbers.
 - Multilabel pairs come from an inverted label index (falling back to SQL for
   inputs it cannot represent), and per-label APs from one kernel.
-- `copairs.fastap.draw_average_precisions` scores many query-vs-reference draws
-  in one batched call.
 
 Given the same similarities, APs agree with `"numpy"` to float64 rounding, and
 normalized APs bit for bit. The kernels' similarities match the NumPy ones to
