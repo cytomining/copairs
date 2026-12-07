@@ -1,6 +1,7 @@
 """Tests for the joint mAP null (copairs.nulls.joint)."""
 
 import math
+import tracemalloc
 
 import numpy as np
 import pytest
@@ -160,6 +161,43 @@ def test_numba_samples_batches_of_signatures(batch_bytes, monkeypatch):
     used = list(range(1, len(sigs)))
     batches = [used[b : b + batch] for b in range(0, len(used), batch)]
     assert launches == batches * 3
+
+
+def test_numba_joint_scratch_ignores_unselected_signature():
+    """Allocating scratch for a selected signature uses its own counts."""
+    numba = pytest.importorskip("numba")
+    small = joint.canonical_signature([(1, 29)], [])
+    n_edges = 4096
+    large = joint.canonical_signature(
+        [(1_000_000, 0)] + [(1, 29)] * n_edges,
+        [(0, i) for i in range(1, n_edges + 1)],
+    )
+    plans = [
+        joint.joint_plan(signatures, 7) for signatures in ([small], [large, small])
+    ]
+    rows = slice(-1, None)
+    expected = joint.joint_nulls(plans[0], 4, rows=rows, backend="numpy")
+
+    def measure(plan):
+        tracemalloc.start()
+        try:
+            samples = joint.joint_nulls(plan, 4, rows=rows, backend="numba")
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        np.testing.assert_array_equal(samples, expected)
+        return peak
+
+    previous_threads = numba.get_num_threads()
+    numba.set_num_threads(1)
+    try:
+        for plan in plans:
+            joint.joint_nulls(plan, 4, rows=rows, backend="numba")
+        small_peak, expanded_peak = (measure(plan) for plan in plans)
+    finally:
+        numba.set_num_threads(previous_threads)
+    # Allow call overhead, well below either unselected scratch array's size.
+    assert expanded_peak <= small_peak + 8192, (small_peak, expanded_peak)
 
 
 @pytest.mark.parametrize(

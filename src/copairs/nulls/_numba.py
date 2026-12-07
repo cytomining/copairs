@@ -232,30 +232,31 @@ def joint_nulls(
     mem_ptr, num_pos, num_neg, edge_ptr, inc_ptr, inc_edge, k0, k1, sigs, start, out
 ):
     """Fill ``out[r, t]`` with joint sample ``start + t`` of signature ``sigs[r]``."""
-    max_edge = max(1, int(np.diff(edge_ptr).max(initial=0)))  # scratch sizes
-    max_pos = max(1, int(num_pos.max(initial=0)))
     _launch(
         _joint_nulls,
-        mem_ptr, num_pos, num_neg, edge_ptr, inc_ptr, inc_edge, k0, k1, sigs, start,
-        out, max_edge, max_pos,
+        mem_ptr, num_pos, num_neg, edge_ptr, inc_ptr, inc_edge, k0, k1, sigs, start, out,
     )  # fmt: skip
 
 
 @cached_njit(_SOURCES, parallel=True)
 def _joint_nulls(
-    mem_ptr, num_pos, num_neg, edge_ptr, inc_ptr, inc_edge, k0, k1, sigs, start, out,
-    max_edge, max_pos,
-):  # fmt: skip
+    mem_ptr, num_pos, num_neg, edge_ptr, inc_ptr, inc_edge, k0, k1, sigs, start, out
+):
     n_sig, size = out.shape
     n_tasks = (size + _JOINT_TASK - 1) // _JOINT_TASK
     for flat in numba.prange(n_sig * n_tasks):
         r = flat // n_tasks
+        s = sigs[r]
         t0 = (flat - r * n_tasks) * _JOINT_TASK
-        ev = np.empty(max_edge, dtype=np.float64)
+        n_edge = edge_ptr[s + 1] - edge_ptr[s]
+        max_pos = 1
+        for member in range(mem_ptr[s], mem_ptr[s + 1]):
+            max_pos = max(max_pos, num_pos[member])
+        ev = np.empty(max(1, n_edge), dtype=np.float64)
         vals = np.empty(max_pos, dtype=np.float64)
         for t in range(t0, min(size, t0 + _JOINT_TASK)):
             out[r, t] = _joint_sample_nb(
-                sigs[r], start + t, mem_ptr, num_pos, num_neg, edge_ptr, inc_ptr,
+                s, start + t, mem_ptr, num_pos, num_neg, edge_ptr, inc_ptr,
                 inc_edge, k0, k1, ev, vals,
             )  # fmt: skip
 
