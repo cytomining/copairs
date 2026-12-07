@@ -11,6 +11,7 @@ import pandas as pd
 from copairs import compute
 from copairs._backend import backend_module
 from copairs.matching import UnpairedException, find_pairs
+from copairs._numba_cache import launch
 
 from .filter import flatten_str_list, evaluate_and_filter, validate_pipeline_input
 from .normalization import normalize_ap
@@ -84,30 +85,39 @@ if hasattr(os, "register_at_fork"):
 class _FeatureSimilarity:
     """``pairs -> similarities`` of an AP call's features, as its AP stage computed them.
 
-    With ``kernel_backend="numba"``, the AP stage's similarities came from a
-    Numba kernel, and so do these: the kernel's serial form (the same bits),
-    built on first use with its own copy of the features and kept until
-    :meth:`release`, which :func:`copairs.map.get_map_pvalue` calls when
-    its null returns. The nulls call it from their worker threads, where it runs on
-    the calling thread; many small parallel launches from several threads
-    cost more than they gain, and Numba's workqueue threading layer stops
-    the process on concurrent launches. Otherwise batches of ``batch_size``
-    pairs go through the same pairwise function as in
-    :func:`copairs.compute.get_similarity_fn`, one after another in the
+    With ``kernel_backend``, the backend (``"numba"`` or ``"cuda"``) whose
+    kernel computed the AP stage's similarities, the same kernel: built on
+    first use, with its own copy of the features (on the GPU under
+    ``"cuda"``), and kept until :meth:`release`, which
+    :func:`copairs.map.get_map_pvalue` calls when its null returns. The
+    nulls call it from their worker threads: under ``"numba"`` it runs the
+    kernel's serial form on the calling thread (the same bits; many small
+    parallel launches from several threads cost more than they gain, and
+    Numba's workqueue threading layer stops the process on concurrent
+    launches). Under ``"cuda"``, the launches run on the AP stage's device,
+    one at a time (:func:`copairs._numba_cache.launch`). Otherwise
+    batches of ``batch_size`` pairs go through the same pairwise function as
+    in :func:`copairs.compute.get_similarity_fn`, one after another in the
     calling thread.
     """
 
-    def __init__(self, feats, distance, batch_size, kernel_backend=None):
+    def __init__(self, feats, distance, batch_size, kernel_backend, device_id):
         self.feats = feats
         self.distance = distance
         self.batch_size = batch_size
         self.kernel_backend = kernel_backend
+        self._device_id = device_id
         self._fn = compute.pairwise_similarity_fn(distance)
         self._kernel = None
 
     def __call__(self, pairs):
-        if self.kernel_backend is not None:
-            return self._kernel_sims(pairs)
+        if self.kernel_backend == "numba":
+            return self._kernel_sims(backend_module("numba"), pairs)
+        if self.kernel_backend == "cuda":
+            # Check for a fork before touching the CUDA runtime.
+            kernels = backend_module("cuda", device_id=self._device_id)
+            with kernels.cp.cuda.Device(self._device_id):
+                return launch(self._kernel_sims, kernels, pairs)
         pairs = np.asarray(pairs)
         out = np.empty(len(pairs), dtype=np.float32)
         for lo in range(0, len(pairs), self.batch_size):
@@ -117,18 +127,20 @@ class _FeatureSimilarity:
             )
         return out
 
-    def _kernel_sims(self, pairs):
+    def _kernel_sims(self, kernels, pairs):
         """Return the kernel's similarities of ``pairs``, built by the first call."""
         kernel = self._kernel  # one read: release() may clear it meanwhile
         if kernel is None:
             with _BUILD:  # one build (one copy of the features) at a time
                 kernel = self._kernel
                 if kernel is None:
-                    kernels = backend_module(self.kernel_backend)
-                    kernel = self._kernel = kernels.pair_similarity(
-                        self.feats, self.distance, parallel=False
-                    )
+                    kernel = self._kernel = self._build(kernels)
         return kernel(pairs)
+
+    def _build(self, kernels):
+        if self.kernel_backend == "numba":
+            return kernels.pair_similarity(self.feats, self.distance, parallel=False)
+        return kernels.pair_similarity(self.feats, self.distance)
 
     def release(self) -> None:
         """Drop the kernel and its copy of the features; a later call rebuilds them."""
@@ -152,7 +164,10 @@ def similarity_fns(fastap, backend, feats, distance, batch_size, progress_bar):
     generic = compute.get_similarity_fn(distance, progress_bar=progress_bar)
     fn = generic if fastap is None else fastap.similarity_fn(feats, distance, generic)
     kernel_backend = None if fn is generic else backend
-    return fn, _FeatureSimilarity(feats, distance, batch_size, kernel_backend)
+    device_id = fastap.cp.cuda.Device().id if kernel_backend == "cuda" else None
+    return fn, _FeatureSimilarity(
+        feats, distance, batch_size, kernel_backend, device_id
+    )
 
 
 def check_recomputable(similarity) -> None:
@@ -253,7 +268,7 @@ def average_precision(
     distance: str = "cosine",
     progress_bar: bool = True,
     return_pairs: bool = False,
-    backend: Literal["numpy", "numba"] = "numpy",
+    backend: Literal["numpy", "numba", "cuda"] = "numpy",
 ) -> pd.DataFrame:
     """Calculate average precision (AP) scores for pairs of profiles based on their similarity.
 
@@ -326,7 +341,7 @@ def average_precision(
         (8 bytes per pair) alive with the frame, whichever null is used;
         drop them with ``frame.attrs.pop("copairs_pairs")``.
 
-    backend : {"numpy", "numba"}
+    backend : {"numpy", "numba", "cuda"}
         The default ``"numpy"`` has no optional dependencies and gives the
         APs of earlier copairs releases. ``"numba"`` (install
         ``copairs[numba]``) computes similarities with parallel kernels for
@@ -341,9 +356,15 @@ def average_precision(
         computed in float64, so float32 rows whose norms overflow float32 get
         their actual similarity. The kernels take all pairs at once:
         ``batch_size`` and ``progress_bar`` apply only to NumPy similarities.
-        The pairs attached to the frame recompute similarities with the same
-        kernels, so the permutation null ranks pairs as the APs did; each
-        permutation null builds the kernel's own copy of ``feats`` and drops
+        ``"cuda"`` (install ``copairs[gpu]``; needs a CUDA GPU, else
+        RuntimeError) computes the kernels' similarities and AP on the GPU,
+        streaming the negative pairs within 1 GiB of GPU memory, and
+        normalized AP on Numba. Its APs equal ``"numba"``'s bit for bit given
+        the same similarities; its similarities sum in another order, so they
+        match to float32 rounding. The pairs attached to the frame recompute
+        similarities with the same kernels, so the permutation null ranks
+        pairs as the APs did; each permutation null builds the kernel's own
+        copy of ``feats`` (on the AP stage's device for ``"cuda"``) and drops
         it when it returns.
 
     Returns
@@ -410,7 +431,7 @@ def average_precision(
     # Compute similarities for negative pairs
     logger.info("Computing negative similarities...")
     neg_sims = similarity_fn(feats, neg_pairs, batch_size)
-    del similarity_fn  # Release the kernel's feature copy before AP scoring.
+    del similarity_fn  # Release the function before AP scoring.
 
     if fastap is not None:
         # Count each positive's preceding negatives instead of sorting
@@ -486,7 +507,7 @@ def p_values(
     progress_bar : bool
         Whether or not to show tqdm's progress bar.
     backend : str
-        ``"auto"`` (default), ``"numba"`` or ``"numpy"``, see
+        ``"auto"`` (default), ``"cuda"``, ``"numba"`` or ``"numpy"``. See
         :func:`copairs.compute.p_values`.
 
     Returns

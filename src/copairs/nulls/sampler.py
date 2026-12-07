@@ -9,10 +9,15 @@ Algorithm A), which needs one uniform per positive and no memory beyond a few
 scalars.
 
 Sample ``j`` of configuration ``(num_pos, total)`` is a pure function of
-``(seed, num_pos, total, j)`` through a Philox counter, and every backend
-performs the same IEEE double operations in the same order, so the NumPy and
-Numba implementations return bitwise-identical nulls. The scalar functions
-here are the reference; :mod:`copairs.nulls._numba` compiles the same source.
+``(seed, num_pos, total, j)`` through a Philox counter, and every gap is
+Algorithm A's, the smallest whose float64 product is at most ``u``. Searches
+that shortcut the product through ``log1p`` decide only outside an error
+margin and replay the product inside it, so the gap does not depend on the
+library that computes ``log1p``, ``log`` and ``exp`` (NumPy, glibc or CUDA,
+each within a few ulp; the margin covers far more). The scalar functions here
+are the reference; :mod:`copairs.nulls._numba` compiles the same source,
+bitwise identical to the NumPy backend (tested), and :mod:`copairs.nulls.cuda`
+ports it line by line, stepping long gaps in float32.
 """
 
 import os
@@ -22,7 +27,11 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 from copairs.nulls.philox import M32, S32, uniform53, philox4x32, config_key_arrays
-from copairs.nulls.backend import resolve_backend, _import_numba_backend
+from copairs.nulls.backend import (
+    resolve_backend,
+    _import_cuda_backend,
+    _import_numba_backend,
+)
 
 # Use the guided gap search when the expected gap exceeds this many times the
 # number of remaining positives (its cost per probe); results are identical.
@@ -34,7 +43,9 @@ GUIDED_RATIO = 32
 # condition implies k < 1449, so the k-term log1p sum errs by < 1e-11.
 GUIDED_MAX_TOTAL = 2**26
 # Bound on |log P(G > g) evaluated with log1p - log of Algorithm A's product|,
-# excluding the product's own rounding, when every factor is <= 1 - 2**-10.
+# excluding the product's own rounding, when every factor is <= 1 - 2**-10. It
+# leaves room for log1p and log errors of thousands of ulp, so it holds for any
+# libm (CUDA documents 1 ulp for log1p, log and exp in double precision).
 _LOG_MARGIN = 1e-9
 _EPS = 2.0**-52
 _FACTOR_LIMIT = 1.0 - 2.0**-10
@@ -350,8 +361,13 @@ def ap_nulls(
     start : int
         Index of the first sample, so a null can be generated in chunks.
     backend : str
-        ``"auto"``, ``"numba"`` or ``"numpy"``, with identical values
-        (:func:`~copairs.nulls.resolve_backend`).
+        ``"auto"``, ``"cuda"``, ``"numba"`` or ``"numpy"``. ``"auto"`` picks
+        Numba when it imports, else NumPy, with identical values
+        (:func:`~copairs.nulls.resolve_backend`). ``"cuda"`` runs only when
+        asked for: it also steps long gaps in float32, which is faster on
+        GPUs with few float64 units, and error bounds rather than identical
+        arithmetic make its samples NumPy's (see :mod:`copairs.nulls.cuda`).
+        It holds at most 1 GiB of samples on the GPU at a time.
     dtype : np.float32 or np.float64
         Output precision. Samples are computed in float64 and rounded once.
 
@@ -361,8 +377,10 @@ def ap_nulls(
         ``(n, null_size)`` AP samples.
     """
     plan = null_plan(confs, seed)
-    backend = resolve_backend(backend)
-    return _ap_nulls(plan, null_size, start, backend, dtype)
+    backend = resolve_backend(backend, "ap_nulls")
+    return _ap_nulls(
+        plan, null_size, start, backend, dtype, budget_bytes=DEFAULT_BUDGET
+    )
 
 
 def _ap_nulls(
@@ -381,10 +399,16 @@ def _ap_nulls(
     sized so the blocks in flight keep their temporaries within
     ``budget_bytes``; the output is allocated on top of that. The Numba
     backend runs on Numba's threads. Samples do not depend on the threads.
+    The CUDA backend holds at most ``budget_bytes`` of samples on the GPU at
+    a time.
     """
     dtype = np.dtype(dtype)
     if dtype not in (np.float32, np.float64):
         raise ValueError(f"dtype must be float32 or float64, got {dtype}")
+    if backend == "cuda":
+        return _import_cuda_backend().ap_nulls_to_host(
+            plan, null_size, start, dtype, budget_bytes
+        )
     num_pos, total, k0, k1 = plan
     out = np.empty((len(num_pos), null_size), dtype=dtype)
     if backend == "numba":

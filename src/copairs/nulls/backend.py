@@ -1,15 +1,16 @@
 """Backend choices of the AP null sampler and p-values.
 
-Numba is optional (``pip install 'copairs[numba]'``). Nothing here imports it
-at module level: :func:`_import_numba_backend` loads the compiled kernels the
-first time the ``"numba"`` backend is used.
+Numba (``pip install 'copairs[numba]'``) and CuPy (``pip install
+'copairs[gpu]'``) are optional. Nothing here imports them at module level:
+:func:`_import_numba_backend` and :func:`_import_cuda_backend` load the
+kernels the first time their backend is used, and ``"auto"`` checks for
+Numba (:func:`copairs._backend.available_backends` lists both).
 """
 
-import warnings
-import importlib.util
-from functools import cache
+from copairs._backend import kernels, cpu_backends, step_backend
+from copairs._backend import available_backends as available_backends
 
-BACKENDS = ("auto", "numba", "numpy")
+BACKENDS = ("auto", "cuda", "numba", "numpy")
 
 
 def check_backend(backend: str) -> None:
@@ -18,41 +19,8 @@ def check_backend(backend: str) -> None:
         raise ValueError(f"unknown backend {backend!r}; expected one of {BACKENDS}")
 
 
-def available_backends() -> list[str]:
-    """Backends usable in this environment, fastest first.
-
-    Numba is listed when the Numba backend imports. An installed Numba that
-    fails to import is left out, with a warning naming the error, once.
-    """
-    return list(_available())
-
-
-@cache
-def _available() -> tuple[str, ...]:
-    """:func:`available_backends`, found once per process."""
-    if importlib.util.find_spec("numba") is None or not _numba_imports():
-        return ("numpy",)
-    return ("numba", "numpy")
-
-
-@cache
-def _numba_imports() -> bool:
-    """Whether the installed Numba backend imports; warn once if it does not."""
-    try:
-        _import_numba_backend()
-    except ImportError as exc:
-        warnings.warn(
-            f"Numba is installed but the Numba backend failed to import ({exc!r}); "
-            "backend='auto' uses NumPy, which gives identical results.",
-            RuntimeWarning,
-            stacklevel=4,
-        )
-        return False
-    return True
-
-
-def resolve_backend(backend: str) -> str:
-    """Return a concrete backend name for ``backend``.
+def resolve_backend(backend: str, step: str = "map_nulls") -> str:
+    """Return the concrete backend that ``step`` of the nulls runs on.
 
     ``"auto"`` picks ``"numba"`` when the Numba backend imports and
     ``"numpy"`` otherwise, including when an installed Numba fails to import.
@@ -60,25 +28,36 @@ def resolve_backend(backend: str) -> str:
     permutation) both backends return bitwise-identical samples, draws and
     counts (tested). It is made once per process. A Numba that imports but
     cannot compile a kernel raises from the first call that needs it, under
-    ``"auto"`` too. ``"numba"`` raises if it cannot import.
+    ``"auto"`` too. ``"auto"`` never picks ``"cuda"``, which runs only when
+    asked for: its samples equal NumPy's by error bounds rather than by
+    identical arithmetic (see :mod:`copairs.nulls.cuda`), so CUDA is an explicit choice. Only the AP nulls and their p-values
+    (``step="ap_nulls"``) have GPU kernels; under ``"cuda"`` the joint and
+    permutation nulls (``"map_nulls"``, the default) run on Numba, as the AP
+    stage's CPU steps do. ``"numba"`` and ``"cuda"`` raise an ImportError
+    naming the extra when their package is missing, and GPU kernels a
+    RuntimeError when no GPU is usable.
     """
     check_backend(backend)
     if backend == "auto":
-        return _available()[0]
-    if backend == "numba":
+        return cpu_backends()[0]
+    runs_on = step_backend(step, backend)
+    if runs_on == "cuda":
+        _import_cuda_backend()
+    elif backend == "numba":
         _import_numba_backend()
-    return backend
+    elif runs_on == "numba":
+        kernels(step, backend)  # a missing package names the extra of backend
+    return runs_on
 
 
 def _import_numba_backend():
     """Return :mod:`copairs.nulls._numba`, or raise an ImportError naming the extra."""
-    try:
-        from copairs.nulls import _numba
-    except ModuleNotFoundError as exc:
-        if exc.name not in ("numba", "llvmlite"):
-            raise
-        raise ImportError(
-            "backend='numba' requires the optional Numba dependency. "
-            "Install it with `pip install 'copairs[numba]'`."
-        ) from exc
-    return _numba
+    return kernels("map_nulls", "numba")
+
+
+def _import_cuda_backend():
+    """Return :mod:`copairs.nulls.cuda`; raise, naming the extra, without a GPU.
+
+    ImportError without CuPy, RuntimeError when no GPU is usable.
+    """
+    return kernels("ap_nulls", "cuda")

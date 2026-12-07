@@ -21,7 +21,7 @@ BLOCK_NUMBA = (
 
 
 def test_default_path_does_not_import_numba():
-    """Importing copairs and default AP, multilabel AP and mAP runs skip numba."""
+    """Importing copairs and default AP and permutation mAP runs skip Numba."""
     result = run_isolated(
         "import sys\n"
         "import numpy as np\n"
@@ -31,7 +31,7 @@ def test_default_path_does_not_import_numba():
         "rng = np.random.default_rng(0)\n"
         "meta = simulate_random_dframe(60, {'p': 3, 'l': 6}, ['l'], ['p'], rng)\n"
         "feats = rng.normal(size=(len(meta), 4))\n"
-        "ap = map.average_precision(meta, feats, ['l'], ['p'], [], ['l'],\n"
+        "ap = map.average_precision(meta, feats, ['l'], [], [], ['l'],\n"
         "                           progress_bar=False)\n"
         "map.mean_average_precision(ap, ['l'], null_size=10, threshold=0.05,\n"
         "                           seed=None, progress_bar=False)\n"
@@ -74,15 +74,19 @@ def test_multilabel_matching_skips_scipy():
         "backend='numba')",
         "find_pairs_multilabel(None, ['l'], [], 'l', backend='numba')",
         "normalize_ap(0.5, 3, 10, backend='numba')",
+        "nulls.ap_nulls([[2, 5]], 4, 0, backend='numba')",
     ],
 )
-def test_missing_numba_extra_has_actionable_error(call):
-    """Selecting Numba without the extra reports the installation command."""
+@pytest.mark.parametrize("missing", ["numba", "llvmlite"])
+def test_missing_numba_extra_has_actionable_error(call, missing):
+    """Selecting Numba without the extra reports the installation command.
+
+    So does a Numba whose compiler, llvmlite, is missing: the extra installs it.
+    """
+    error = f"ModuleNotFoundError(\"No module named '{missing}'\", name='{missing}')"
     result = run_isolated(
-        BLOCK_NUMBA.format(
-            error="ModuleNotFoundError(\"No module named 'numba'\", name='numba')"
-        )
-        + "from copairs.map import average_precision, multilabel\n"
+        BLOCK_NUMBA.format(error=error) + "from copairs import nulls\n"
+        "from copairs.map import average_precision, multilabel\n"
         "from copairs.matching import find_pairs_multilabel\n"
         "from copairs.map.normalization import normalize_ap\n"
         "try:\n"
@@ -98,17 +102,32 @@ def test_missing_numba_extra_has_actionable_error(call):
 @pytest.mark.parametrize(
     "error",
     [
-        "ModuleNotFoundError(\"No module named 'llvmlite'\", name='llvmlite')",
+        "ModuleNotFoundError(\"No module named '_ctypes'\", name='_ctypes')",
         "ImportError('incompatible numba build')",
     ],
     ids=["transitive_missing_module", "incompatible_build"],
 )
-def test_numba_import_failure_is_not_masked(error):
-    """A broken or incompatible Numba installation keeps its original error."""
+@pytest.mark.parametrize(
+    "call",
+    [
+        "average_precision(None, None, [], [], [], [], backend='numba')",
+        "nulls.ap_nulls([[2, 5]], 4, 0, backend='numba')",
+    ],
+    ids=["ap_stage", "nulls"],
+)
+def test_numba_import_failure_is_not_masked(error, call):
+    """A broken or incompatible Numba installation keeps its original error.
+
+    Only a missing numba or llvmlite names the extra; a module that Numba's
+    dependencies fail to import (here CPython's ``_ctypes``, which llvmlite
+    loads) is not fixed by installing it. The AP stage and the nulls share
+    one import rule.
+    """
     result = run_isolated(
-        BLOCK_NUMBA.format(error=error) + "from copairs.map import average_precision\n"
+        BLOCK_NUMBA.format(error=error) + "from copairs import nulls\n"
+        "from copairs.map import average_precision\n"
         "try:\n"
-        "    average_precision(None, None, [], [], [], [], backend='numba')\n"
+        f"    {call}\n"
         "except ImportError as exc:\n"
         f"    expected = {error}\n"
         "    assert type(exc) is type(expected), exc\n"
@@ -135,14 +154,55 @@ def test_fastap_does_not_import_nulls():
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize("backend", ["auto", "cuda", "Numba", None])
+def test_numba_nulls_do_not_import_fastap():
+    """The Numba nulls share only the binary search with the AP kernels.
+
+    It lives outside copairs.fastap, so the nulls do not load the AP kernels.
+    """
+    pytest.importorskip("numba", reason="Numba optional extra is unavailable")
+    result = run_isolated(
+        "import sys\n"
+        "import copairs.nulls._numba\n"
+        "assert not any(m == 'copairs.fastap' or m.startswith('copairs.fastap.')\n"
+        "               for m in sys.modules)\n"
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_ap_stage_does_not_import_numba_nulls():
+    """A Numba AP stage and its NumPy permutation null load no Numba null kernels.
+
+    The null recomputes similarities with the AP stage's kernel, and only
+    the nulls' own Numba backend needs their kernels (seconds to load).
+    """
+    pytest.importorskip("numba", reason="Numba optional extra is unavailable")
+    result = run_isolated(
+        "import sys\n"
+        "import numpy as np, pandas as pd\n"
+        "from copairs.map import average_precision, mean_average_precision\n"
+        "meta = pd.DataFrame({'g': np.repeat(np.arange(6), 4)})\n"
+        "feats = np.random.default_rng(0).normal(size=(24, 5))\n"
+        "ap = average_precision(meta, feats, ['g'], [], [], ['g'],\n"
+        "                       progress_bar=False, backend='numba')\n"
+        "mean_average_precision(ap, ['g'], 200, 0.05, 0, progress_bar=False,\n"
+        "                       backend='numpy')\n"
+        "assert 'copairs.nulls._numba' not in sys.modules\n"
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("backend", ["auto", "gpu", "Numba", "CUDA", None])
 def test_unknown_backend_raises(backend):
-    """Backends other than numpy and numba raise before any work."""
-    with pytest.raises(ValueError, match="'numpy' or 'numba'"):
+    """Unknown backends raise before any work.
+
+    The AP functions, find_pairs_multilabel and normalize_ap take numpy,
+    numba and cuda (the last two run on Numba under it).
+    """
+    with pytest.raises(ValueError, match="'numpy', 'numba' or 'cuda'"):
         average_precision(None, None, [], [], [], [], backend=backend)
-    with pytest.raises(ValueError, match="'numpy' or 'numba'"):
+    with pytest.raises(ValueError, match="'numpy', 'numba' or 'cuda'"):
         multilabel.average_precision(None, None, [], [], [], [], "l", backend=backend)
-    with pytest.raises(ValueError, match="'numpy' or 'numba'"):
+    with pytest.raises(ValueError, match="'numpy', 'numba' or 'cuda'"):
         find_pairs_multilabel(None, ["l"], [], "l", backend=backend)
-    with pytest.raises(ValueError, match="'numpy' or 'numba'"):
+    with pytest.raises(ValueError, match="'numpy', 'numba' or 'cuda'"):
         normalize_ap(np.array([0.5]), 3, 10, backend=backend)

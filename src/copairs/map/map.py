@@ -136,9 +136,11 @@ def get_map_pvalue(
         same value for a pair regardless of batch size or contents.
     backend : str or None
         Engine for joint, permutation and copied sampling. Choose ``"numpy"``,
-        ``"numba"``, or ``"auto"`` to select Numba when available. Both engines
-        give identical p-values. ``None`` (default) uses NumPy for joint and
-        permutation and ``"auto"`` for copied sampling.
+        ``"numba"``, or ``"auto"`` to select Numba when available. The CPU
+        engines give identical p-values. ``None`` (default) uses NumPy for
+        joint and permutation and ``"auto"`` for copied sampling.
+        ``"cuda"`` runs copied sampling on the GPU and uses Numba for joint
+        and permutation sampling.
     max_reference_profiles : int, default 16384
         Maximum total reference profiles across a tested group's blocks; >= 0.
         For multilabel groups, component-union size minus its members; all
@@ -189,8 +191,9 @@ def get_map_pvalue(
         )
     )
     check_seed(seed)
-    if backend == "numba":
-        nulls.resolve_backend(backend)
+    if backend in ("numba", "cuda"):
+        step = "ap_nulls" if null == "copied" else "map_nulls"
+        backend = nulls.resolve_backend(backend, step)
     if null != "joint" and pos_pairs is not None:
         raise ValueError("pos_pairs is used by the joint null only")
     if null != "copied" and pairs is None:
@@ -337,8 +340,8 @@ def get_map_pvalue(
                     **options,
                 )
         finally:
-            # The kernel's copy of the features lives for one null, not with
-            # the frame.
+            # The kernel's copy of the features (on the GPU under "cuda")
+            # lives for one null, not with the frame.
             release_kernel(pairs["similarity"])
         map_scores["p_value"] = pvalues
         return map_scores

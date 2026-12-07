@@ -10,6 +10,7 @@ from scipy import stats
 from copairs import nulls
 from copairs.nulls import joint, common, permutation
 from copairs.nulls import backend as backend_module
+from copairs._backend import cpu_backends
 from copairs.nulls.sampler import ap_nulls
 
 COMPLETE4 = [(i, j) for i in range(4) for j in range(i + 1, 4)]
@@ -23,7 +24,8 @@ SIGNATURES = [
     ([(40, 5000), (40, 3000)], [(0, 1)]),
     ([(5, 20_000)] * 3, [(0, 1), (0, 2), (1, 2)]),
 ]
-BACKENDS = nulls.available_backends()
+# This null has no GPU kernels; "cuda" runs it as "numba" (test_cuda).
+BACKENDS = cpu_backends()
 
 
 def null_of(members, edges, size, seed=0, start=0):
@@ -236,7 +238,7 @@ def test_chunks_bound_the_per_sample_arrays(monkeypatch):
     def unexpected_backend_probe():
         pytest.fail("the default joint null should use NumPy directly")
 
-    monkeypatch.setattr(backend_module, "_available", unexpected_backend_probe)
+    monkeypatch.setattr(backend_module, "cpu_backends", unexpected_backend_probe)
     got = joint.joint_nulls(plan, 500, 11, slice(None))
     np.testing.assert_array_equal(got, expected)
     assert max(sizes) <= 2**9

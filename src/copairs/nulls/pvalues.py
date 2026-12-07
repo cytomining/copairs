@@ -12,6 +12,10 @@ computations, so a null rank list identical to the observed one is counted as
 a tie, as in the paper's ``>=`` definition.
 """
 
+from typing import Callable, NamedTuple
+from functools import partial
+from contextlib import contextmanager
+
 import numpy as np
 
 from copairs.nulls.common import (
@@ -22,7 +26,11 @@ from copairs.nulls.common import (
     tie_thresholds,
     check_null_size,
 )
-from copairs.nulls.backend import resolve_backend, _import_numba_backend
+from copairs.nulls.backend import (
+    resolve_backend,
+    _import_cuda_backend,
+    _import_numba_backend,
+)
 from copairs.nulls.sampler import DEFAULT_BUDGET, _ap_nulls, null_plan
 
 
@@ -43,17 +51,56 @@ def _check_max_workers(max_workers: int | None) -> None:
         raise ValueError(f"max_workers must be a positive integer, got {max_workers}")
 
 
-def _prepare(scores, conf_ix, confs, null_size, seed, backend, max_workers):
-    """Thresholds, checked inputs and the null plan shared by the p-value functions."""
+class _Steps(NamedTuple):
+    """A resolved backend's steps of the p-value functions.
+
+    ``sample(plan_rows, size, start)`` returns float64 null samples where the
+    counts read them (on the GPU for CUDA), ``count_ge`` takes the arguments
+    of :func:`_count_ge_host`, and ``group_counts(ptr, conf_ix, conf_cnt,
+    n_group, thr, counts, size)`` is a context manager yielding
+    ``count(null)``, which counts chunks of at most ``size`` samples as
+    :func:`_group_ge_host` does, into ``counts`` by the end of the block.
+    """
+
+    plan: tuple  # the null plan, where sample reads it
+    sample: Callable
+    count_ge: Callable
+    group_counts: Callable
+
+
+def _prepare(
+    scores, conf_ix, confs, null_size, seed, backend, budget_bytes, max_workers
+):
+    """Thresholds, checked inputs and the backend's steps for the p-value functions.
+
+    For the CUDA backend the plan is copied to the GPU once.
+    """
     thr = tie_thresholds(scores)
     conf_ix = np.asarray(conf_ix, dtype=np.int64)
     if len(conf_ix) and (conf_ix.min() < 0 or conf_ix.max() >= len(confs)):
         raise ValueError(f"conf_ix must index the {len(confs)} rows of confs")
     null_size = check_null_size(null_size)
     _check_max_workers(max_workers)
-    backend = resolve_backend(backend)
+    backend = resolve_backend(backend, "ap_nulls")
     plan = null_plan(confs, resolve_seed(seed))
-    return thr, conf_ix, null_size, backend, plan
+    if backend == "cuda":
+        cuda = _import_cuda_backend()
+        sample = partial(cuda.ap_nulls, dtype=np.float64)
+        count_ge = partial(cuda.count_ge, budget_bytes=budget_bytes)
+        steps = _Steps(cuda.plan_on_device(plan), sample, count_ge, cuda.group_counts)
+        return thr, conf_ix, null_size, steps
+    sample = partial(
+        _ap_nulls, backend=backend, dtype=np.float64, budget_bytes=budget_bytes,
+        max_workers=max_workers,
+    )  # fmt: skip
+    if backend == "numba":
+        kernels = _import_numba_backend()
+        group_counts = partial(_host_group_counts, kernels.group_ge)
+        steps = _Steps(plan, sample, kernels.count_ge, group_counts)
+    else:
+        group_counts = partial(_host_group_counts, _group_ge_host)
+        steps = _Steps(plan, sample, _count_ge_host, group_counts)
+    return thr, conf_ix, null_size, steps
 
 
 def ap_pvalues(
@@ -82,10 +129,13 @@ def ap_pvalues(
     confs : np.ndarray
         ``(n_conf, 2)`` configurations.
     null_size, seed, backend
-        See :func:`copairs.nulls.sampler.ap_nulls`.
+        See :func:`copairs.nulls.sampler.ap_nulls`. On the CUDA backend the
+        samples are counted on the GPU too.
     budget_bytes : int
         Upper bound on the null samples held in memory at once, and on the
-        NumPy sampler's temporaries.
+        temporaries of the NumPy sampler and of the counts. On the CUDA
+        backend both the samples and the counts' thresholds, counts and bins
+        stay within it in GPU memory.
     progress_bar : bool
         Show a progress bar over chunks.
     max_workers : int, optional
@@ -95,8 +145,8 @@ def ap_pvalues(
     """
     if len(conf_ix) != len(scores):
         raise ValueError(f"{len(scores)} scores but {len(conf_ix)} conf_ix")
-    thr, conf_ix, null_size, backend, plan = _prepare(
-        scores, conf_ix, confs, null_size, seed, backend, max_workers
+    thr, conf_ix, null_size, steps = _prepare(
+        scores, conf_ix, confs, null_size, seed, backend, budget_bytes, max_workers
     )
     order = np.lexsort((thr, conf_ix))
     thr = thr[order]
@@ -109,18 +159,11 @@ def ap_pvalues(
         (b, start, size) for b in batches for start, size in chunks(null_size, chunk)
     )
     n_work = len(batches) * len(range(0, null_size, chunk))
-    if backend == "numba":
-        count = _import_numba_backend().count_ge
-    else:
-        count = _count_ge_host
     counts = np.zeros(len(thr), dtype=np.int64)
     for b, start, size in progress(work, n_work, progress_bar, "AP null"):
         sl = slice(b, min(b + batch, len(confs)))
-        part = tuple(a[sl] for a in plan)
-        null = _ap_nulls(
-            part, size, start, backend, np.float64, budget_bytes, max_workers
-        )
-        count(null, thr, ptr[sl.start : sl.stop + 1], counts)
+        null = steps.sample(tuple(a[sl] for a in steps.plan), size, start)
+        steps.count_ge(null, thr, ptr[sl.start : sl.stop + 1], counts)
         del null  # free this chunk before sampling the next
     pvals = np.empty(len(thr), dtype=np.float64)
     pvals[order] = (counts + 1) / (null_size + 1)
@@ -132,6 +175,17 @@ def ap_pvalues(
 # the group sum, one member's term and the comparison's booleans. Numba's
 # group_ge keeps its per-task counts within them.
 _GROUP_WORK_ROWS = 3
+
+
+@contextmanager
+def _host_group_counts(group_ge, ptr, conf_ix, conf_cnt, n_group, thr, counts, size):
+    """``_Steps.group_counts`` of a CPU backend's ``group_ge``, called per chunk.
+
+    ``group_ge`` takes :func:`_group_ge_host`'s arguments and keeps its
+    temporaries within the ``_GROUP_WORK_ROWS`` rows of each chunk, so it
+    needs no ``size``.
+    """
+    yield lambda null: group_ge(null, ptr, conf_ix, conf_cnt, n_group, thr, counts)
 
 
 def _group_ge_host(null, ptr, conf_ix, conf_cnt, n_group, thr, counts):
@@ -194,27 +248,23 @@ def map_pvalues(
         )
     # Each group supplies one score, including when passed as a column vector.
     map_scores = np.asarray(map_scores).reshape(len(map_scores))
-    thr, conf_ix, null_size, backend, plan = _prepare(
-        map_scores, conf_ix, confs, null_size, seed, backend, max_workers
+    thr, conf_ix, null_size, steps = _prepare(
+        map_scores, conf_ix, confs, null_size, seed, backend, budget_bytes, max_workers
     )
     if len(thr) == 0:
         return np.zeros(0, dtype=np.float64)
-    if backend == "numba":
-        kernel = _import_numba_backend().group_ge
-    else:
-        kernel = _group_ge_host
     counts = np.zeros(len(thr), dtype=np.int64)
     # The chunk and the counts' workspace rows share the budget.
     chunk = chunk_size(null_size, len(confs) + _GROUP_WORK_ROWS, budget_bytes)
     n_work = len(range(0, null_size, chunk))
-    for start, size in progress(
-        chunks(null_size, chunk), n_work, progress_bar, "mAP null"
-    ):
-        null = _ap_nulls(
-            plan, size, start, backend, np.float64, budget_bytes, max_workers
-        )
-        kernel(null, ptr, conf_ix, conf_cnt, n_group, thr, counts)
-        del null  # free this chunk before sampling the next
+    groups = (ptr, conf_ix, conf_cnt, n_group, thr, counts)
+    with steps.group_counts(*groups, chunk) as count:
+        for start, size in progress(
+            chunks(null_size, chunk), n_work, progress_bar, "mAP null"
+        ):
+            null = steps.sample(steps.plan, size, start)
+            count(null)
+            del null  # free this chunk before sampling the next
     pvals = (counts + 1) / (null_size + 1)
     pvals[np.isnan(np.asarray(map_scores, dtype=np.float64))] = np.nan
     return pvals

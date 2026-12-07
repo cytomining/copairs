@@ -19,6 +19,7 @@ pip install copairs
 - [AP null sampling](ap-null-sampling.md) for seeded results and optional
   acceleration.
 - [AP performance](ap-performance.md) for accelerating AP computation.
+- [GPU acceleration](cuda.md) for CUDA installation and usage.
 - [Migrating to 0.7.0](migration-0.7.0.md) for seeded result and API changes.
 - [Examples](examples/README.md) for finding pairs and running AP and mAP
   analyses.

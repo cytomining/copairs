@@ -1,10 +1,9 @@
 """Numba kernels behind ``backend="numba"``: similarities, AP by counting.
 
 This package needs the optional ``numba`` extra (``pip install
-'copairs[numba]'``). copairs imports it only when ``backend="numba"`` is
-requested, through ``copairs._backend.backend_module``. AP values match
-copairs' rank-list implementation to float64 rounding given the same
-similarities.
+'copairs[numba]'``). copairs loads it for the Numba backend and the CPU
+steps of the CUDA backend. AP values match copairs' rank-list implementation
+to float64 rounding given the same similarities.
 """
 
 from typing import Callable
@@ -36,7 +35,11 @@ def similarity_fn(feats: np.ndarray, distance, generic: Callable) -> Callable:
     normalizes once: passing any other object raises ValueError. It scores
     all pairs at once, so ``batch_size`` does not apply.
     """
-    kernel = pair_similarity(feats, distance)
+    return _bind_similarity(feats, pair_similarity(feats, distance), generic)
+
+
+def _bind_similarity(feats, kernel: Callable | None, generic: Callable) -> Callable:
+    """:func:`similarity_fn` for a given ``kernel`` (``generic`` when None)."""
     if kernel is None:
         return generic
 

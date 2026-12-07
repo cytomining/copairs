@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 from copairs import compute
-from copairs._backend import backend_module
+from copairs._backend import kernels, backend_module
 from copairs.matching import (
     UnpairedException,
     _unique_pairs,
@@ -93,7 +93,7 @@ def average_precision(
     distance="cosine",
     progress_bar: bool = True,
     return_pairs: bool = False,
-    backend: Literal["numpy", "numba"] = "numpy",
+    backend: Literal["numpy", "numba", "cuda"] = "numpy",
 ) -> pd.DataFrame:
     """
     Compute average precision with multilabel support.
@@ -128,19 +128,21 @@ def average_precision(
 
     Parameters
     ----------
-    backend : {"numpy", "numba"}
+    backend : {"numpy", "numba", "cuda"}
         As in :func:`copairs.map.average_precision`. ``"numba"`` also matches
         pairs through an inverted label index (see
         :func:`copairs.matching.find_pairs_multilabel`) and computes every
         label's APs in one parallel kernel instead of a loop over labels.
         As there, ``batch_size`` and ``progress_bar`` apply only to
-        distances without a kernel.
+        distances without a kernel. ``"cuda"`` computes the similarities on
+        the GPU and runs the rest as ``"numba"`` does, on the CPU.
 
     See Also
     --------
     copairs.map.average_precision : Average precision without multilabel support.
     """
     fastap = backend_module(backend)
+    cpu = kernels("ap_cpu", backend)  # matching and APs, on the CPU under cuda
 
     columns = flatten_str_list(pos_sameby, pos_diffby, neg_sameby, neg_diffby)
     meta, columns = evaluate_and_filter(meta, columns)
@@ -154,7 +156,7 @@ def average_precision(
     logger.info("Indexing metadata...")
 
     # One label index, under Numba, for both positive and negative pairs
-    find_pairs = _multilabel_matcher(meta, multilabel_col, fastap)
+    find_pairs = _multilabel_matcher(meta, multilabel_col, cpu)
 
     logger.info("Finding positive pairs...")
     pos_pairs, keys, pos_counts = find_pairs(pos_sameby, pos_diffby)
@@ -175,11 +177,11 @@ def average_precision(
 
     logger.info("Computing negative similarities...")
     neg_sims = distance_fn(feats, neg_pairs, batch_size)
-    del distance_fn  # Release the kernel's feature copy before AP scoring.
+    del distance_fn  # Release the function before AP scoring.
 
     if fastap is not None:
         logger.info("Computing AP per label...")
-        label, ix, ap, num_pos, total = fastap.multilabel.multilabel_ap(
+        label, ix, ap, num_pos, total = cpu.multilabel.multilabel_ap(
             pos_pairs, pos_sims, pos_counts, neg_pairs, neg_sims, len(meta)
         )
         # The per-label frames below broadcast each key: NumPy keys keep their

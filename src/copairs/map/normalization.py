@@ -4,7 +4,7 @@ from typing import Tuple, Union, Literal
 
 import numpy as np
 
-from copairs._backend import backend_module
+from copairs._backend import kernels
 from copairs._ap_counts import unique_ap_counts
 
 
@@ -75,7 +75,7 @@ def normalize_ap(
     M: Union[int, np.ndarray],
     N: Union[int, np.ndarray],
     eps: float = 1e-10,
-    backend: Literal["numpy", "numba"] = "numpy",
+    backend: Literal["numpy", "numba", "cuda"] = "numpy",
 ) -> Union[float, np.ndarray]:
     """Normalize Average Precision scores to be scale-independent.
 
@@ -92,11 +92,12 @@ def normalize_ap(
         Number of negative items for each AP score.
     eps : float
         Small epsilon to avoid division by zero when μ₀ ≈ 1.
-    backend : {"numpy", "numba"}
-        Both backends evaluate each distinct ``(M, N)`` once per call.
+    backend : {"numpy", "numba", "cuda"}
+        Both CPU engines evaluate each distinct ``(M, N)`` once per call.
         ``"numpy"`` (default) uses :func:`expected_ap`. ``"numba"`` (install
         ``copairs[numba]``) tabulates harmonic numbers for supported rank-list
-        lengths. The backends give bitwise-identical results.
+        lengths. These backends give bitwise-identical results. ``"cuda"`` runs
+        this step on Numba.
 
     Returns
     -------
@@ -109,7 +110,7 @@ def normalize_ap(
     - Normalized AP = 1 when performance is perfect
     - Negative values indicate worse-than-random performance
     """
-    fastap = backend_module(backend)
+    fastap = kernels("ap_cpu", backend)
 
     # Handle scalar or array inputs
     is_scalar = np.isscalar(ap)

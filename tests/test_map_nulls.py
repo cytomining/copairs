@@ -1,9 +1,6 @@
 """Tests for the choice of mAP null in copairs' mAP functions."""
 
-import os
 import sys
-import json
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -11,7 +8,6 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import copairs
 import copairs.map.map as map_module
 from copairs import compute
 from copairs.map import (
@@ -21,7 +17,15 @@ from copairs.map import (
     mean_average_precision,
     mean_average_precision_hierarchical,
 )
-from tests.helpers import ML_SPEC, ap_frame, query_meta
+from tests.helpers import (
+    ML_SPEC,
+    ap_frame,
+    query_meta,
+    run_on_copy,
+    copy_copairs,
+    shared_labels,
+    random_targets,
+)
 from copairs.methods import NULLS
 from tests.test_nulls import run_python
 
@@ -231,10 +235,7 @@ def plate_label_aps(compounds=20, labels=6, plates=3, seed=0):
     has = rng.random((compounds * plates, labels)) < 0.15
     meta = pd.DataFrame(
         {
-            "target": [
-                [f"L{j}" for j in np.flatnonzero(h)] + [f"own{i}"]
-                for i, h in enumerate(has)
-            ],
+            "target": random_targets(has),
             "plate": np.repeat(np.arange(plates), compounds),
         }
     )
@@ -244,7 +245,7 @@ def plate_label_aps(compounds=20, labels=6, plates=3, seed=0):
         meta, feats, multilabel_col="target", progress_bar=False,
         **dict(ML_SPEC, neg_sameby=["plate"]),
     )  # fmt: skip
-    return ap[ap["target"].str.startswith("L")]
+    return shared_labels(ap)
 
 
 @pytest.mark.parametrize("null", ["permutation", "joint"])
@@ -333,7 +334,7 @@ def test_default_map_backend_uses_numpy_without_probing_numba(null, monkeypatch)
     def unexpected_probe():
         raise AssertionError("default mAP calls must not probe optional backends")
 
-    monkeypatch.setattr(backend, "_available", unexpected_probe)
+    monkeypatch.setattr(backend, "cpu_backends", unexpected_probe)
     monkeypatch.setattr(backend, "_import_numba_backend", unexpected_probe)
     ap = plate_aps(groups=4)
     kwargs = dict(null_size=100, null=null, progress_bar=False, max_workers=1)
@@ -513,12 +514,10 @@ _MAP_KERNELS = (
 )  # fmt: skip
 
 
-def map_cache_probe(
-    root: Path, env: dict[str, str], nulls=_MAP_NULLS, broken=()
-) -> dict:
-    """Return the probe's output on the copy of copairs in ``root``."""
-    args = (str(root), ",".join(nulls), ",".join(broken))
-    return json.loads(run_python(_MAP_CACHE_PROBE, *args, cwd=root, env=env))
+def map_cache_probe(root: Path, nulls=_MAP_NULLS, broken=()) -> dict:
+    """Return the probe's output on the copy of copairs in ``root``, on 2 Numba threads."""
+    args = (",".join(nulls), ",".join(broken))
+    return run_on_copy(root, _MAP_CACHE_PROBE, *args, NUMBA_NUM_THREADS="2")
 
 
 def pvalues_of(out: dict) -> dict:
@@ -530,22 +529,13 @@ def pvalues_of(out: dict) -> dict:
 def cached_copy(tmp_path_factory):
     """Copy copairs and fill a Numba cache with its mAP null kernels.
 
-    Returns ``(root, env, cold)``: the copy's directory, the environment
-    whose Numba cache it is, and the probe's output of the run that filled it.
+    Returns ``(root, cold)``: the copy's directory, whose Numba cache the
+    probe fills, and the probe's output of the run that filled it.
     """
     pytest.importorskip("numba")
     root = tmp_path_factory.mktemp("map_cache")
-    shutil.copytree(
-        Path(copairs.__file__).parent,
-        root / "copairs",
-        ignore=shutil.ignore_patterns("__pycache__"),
-    )
-    env = {
-        **os.environ,
-        "NUMBA_CACHE_DIR": str(root / "numba_cache"),
-        "NUMBA_NUM_THREADS": "2",
-    }
-    return root, env, map_cache_probe(root, env)
+    copy_copairs(root)
+    return root, map_cache_probe(root)
 
 
 def test_numba_cache_loads_the_map_null_kernels(cached_copy):
@@ -555,9 +545,9 @@ def test_numba_cache_loads_the_map_null_kernels(cached_copy):
     functions that Numba builds in a factory are never loaded from the cache
     when Python calls them, only as part of a kernel.
     """
-    root, env, cold = cached_copy
+    root, cold = cached_copy
     assert all(cold["cache_misses"].get(k, 0) >= 1 for k in _MAP_KERNELS), cold
-    cached = map_cache_probe(root, env)
+    cached = map_cache_probe(root)
     assert pvalues_of(cached) == pvalues_of(cold)
     assert cached["cache_misses"] == {}
     assert all(cached["cache_hits"].get(k, 0) >= 1 for k in _MAP_KERNELS), cached
@@ -606,13 +596,13 @@ def test_numba_cache_follows_edits_to_compiled_files(
     and those nulls raise. Once the file is restored, the kernels load from
     the cache again.
     """
-    root, env, cold = cached_copy
+    root, cold = cached_copy
     source = root / "copairs" / "nulls" / name
     text = source.read_text()
     assert text.count(old) >= 1
     source.write_text(text.replace(old, new))
     try:
-        edited = map_cache_probe(root, env, changed + broken, broken)
+        edited = map_cache_probe(root, changed + broken, broken)
     finally:
         source.write_text(text)
     for key, pvalues in pvalues_of(edited).items():
@@ -624,6 +614,6 @@ def test_numba_cache_follows_edits_to_compiled_files(
         else:
             assert pvalues != cold[key], key
     assert edited["cache_hits"] == {}
-    restored = map_cache_probe(root, env)
+    restored = map_cache_probe(root)
     assert pvalues_of(restored) == pvalues_of(cold)
     assert restored["cache_misses"] == {}

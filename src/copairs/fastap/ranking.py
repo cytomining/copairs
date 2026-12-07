@@ -13,42 +13,35 @@ import operator
 import numba
 import numpy as np
 
-from copairs._numba_cache import launch
+from copairs._search import upper_bound
+from copairs._numba_cache import launch, cached_njit
 
 _INT64_MAX = np.iinfo(np.int64).max
 
 
-def sortable_keys(keys: np.ndarray) -> np.ndarray:
-    """uint64 that orders like float32 ``keys`` in NumPy (NaN last)."""
-    keys = np.where(np.isnan(keys), np.float32(np.nan), keys).astype(np.float32)
-    bits = keys.view(np.uint32)
-    flipped = np.where(bits >> 31 == 1, ~bits, bits | np.uint32(0x80000000))
-    return flipped.astype(np.uint64)
+def sortable_keys(keys: np.ndarray, xp=np) -> np.ndarray:
+    """uint64 that orders like float32 ``keys`` in NumPy (NaN last).
+
+    ``xp`` is the array module of ``keys``: NumPy, or CuPy on the GPU.
+    """
+    keys = xp.where(xp.isnan(keys), xp.float32(np.nan), keys).astype(xp.float32)
+    bits = keys.view(xp.uint32)
+    flipped = xp.where(bits >> 31 == 1, ~bits, bits | xp.uint32(0x80000000))
+    return flipped.astype(xp.uint64)
 
 
-def rank_keys(sims) -> np.ndarray:
-    """Ranking keys of similarities, as computed by ``build_rank_lists``."""
-    return np.float32(1) - np.asarray(sims, dtype=np.float32)
+def rank_keys(sims, xp=np) -> np.ndarray:
+    """Ranking keys of similarities, as computed by ``build_rank_lists``.
+
+    ``xp`` is the array module of the result: NumPy, or CuPy on the GPU.
+    """
+    return xp.float32(1) - xp.asarray(sims, dtype=xp.float32)
 
 
 @numba.njit(inline="always")
 def _rank_key(sim):
     """:func:`rank_keys` of one similarity."""
     return np.float32(1) - np.float32(sim)
-
-
-@numba.njit(inline="always")
-def upper_bound(vals, lo, hi, key):
-    """First index in sorted ``vals[lo:hi]`` after ``key`` (NumPy order, NaN last)."""
-    key_nan = np.isnan(key)
-    while lo < hi:
-        mid = (lo + hi) >> 1
-        v = vals[mid]
-        if key_nan or (not np.isnan(v) and v <= key):
-            lo = mid + 1
-        else:
-            hi = mid
-    return lo
 
 
 def index_pairs(pairs, n: int | None = None) -> np.ndarray:
@@ -78,9 +71,9 @@ def index_pairs(pairs, n: int | None = None) -> np.ndarray:
     return pairs if pairs.dtype == np.uint32 else pairs.astype(np.int64, copy=False)
 
 
-def pair_sims(sims, pairs: np.ndarray) -> np.ndarray:
-    """``sims`` as an array, one per pair; ValueError otherwise."""
-    sims = np.asarray(sims)
+def pair_sims(sims, pairs: np.ndarray, xp=np) -> np.ndarray:
+    """``sims`` as an ``xp`` array, one per pair; ValueError otherwise."""
+    sims = xp.asarray(sims)
     if sims.shape != (len(pairs),):
         raise ValueError(
             f"need one similarity per pair: {len(pairs)} pairs, sims of shape "
@@ -134,7 +127,7 @@ def ap_from_counts(hist, base, num_pos):
     return acc / num_pos
 
 
-@numba.njit(parallel=True, cache=True)
+@cached_njit(parallel=True)
 def _negative_hist(neg_pairs, neg_sims, ptr, vals, hist, n_neg):
     """Per-profile histograms of negatives over the gaps between positive keys.
 
@@ -209,10 +202,7 @@ def ap_from_pairs(
     null_confs : np.ndarray
         ``(n, 2)`` uint32 ``(num_pos, total)`` of each profile in ``paired_ix``.
     """
-    n = None if n is None else profile_count(n)
-    pos_pairs, neg_pairs = index_pairs(pos_pairs, n), index_pairs(neg_pairs, n)
-    if n is None:
-        n = 1 + max(int(p.max()) if len(p) else -1 for p in (pos_pairs, neg_pairs))
+    pos_pairs, neg_pairs, n = checked_pairs(pos_pairs, neg_pairs, n)
     pos_sims, neg_sims = pair_sims(pos_sims, pos_pairs), pair_sims(neg_sims, neg_pairs)
     ptr, vals = pair_csr(pos_pairs, pos_sims, n)
     launch(_sort_segments, ptr, vals)
@@ -228,7 +218,23 @@ def ap_from_pairs(
     # Summed in int64
     hist, n_neg = hist.sum(axis=0, dtype=np.int64), n_neg.sum(axis=0, dtype=np.int64)
     ap = launch(_ap_from_hist, ptr, hist, n)
-    num_pos = np.diff(ptr)
+    return paired_results(ap, np.diff(ptr), n_neg)
+
+
+def checked_pairs(pos_pairs, neg_pairs, n: int | None):
+    """:func:`ap_from_pairs`' pairs, checked by :func:`index_pairs`, and ``n``.
+
+    ``n`` defaults to one more than the largest index in the pairs.
+    """
+    n = None if n is None else profile_count(n)
+    pos_pairs, neg_pairs = index_pairs(pos_pairs, n), index_pairs(neg_pairs, n)
+    if n is None:
+        n = 1 + max(int(p.max()) if len(p) else -1 for p in (pos_pairs, neg_pairs))
+    return pos_pairs, neg_pairs, n
+
+
+def paired_results(ap, num_pos, n_neg):
+    """:func:`ap_from_pairs`' results from every profile's AP and int64 pair counts."""
     total = num_pos + n_neg
     paired_ix = np.flatnonzero(total)
     null_confs = np.stack([num_pos[paired_ix], total[paired_ix]], axis=1)

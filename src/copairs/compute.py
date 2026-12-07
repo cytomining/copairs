@@ -479,8 +479,9 @@ def get_null_dists(
     progress_bar : bool
         Accepted for compatibility; sampling shows no progress bar.
     backend : str
-        ``"auto"`` (default), ``"numba"`` or ``"numpy"``. All return identical
-        values, so ``"auto"`` picks ``"numba"`` when it is usable.
+        ``"auto"`` (default), ``"cuda"``, ``"numba"`` or ``"numpy"``.
+        ``"auto"`` selects Numba when usable, otherwise NumPy. Both produce
+        identical draws. Choose ``"cuda"`` to sample on a GPU.
 
     Returns
     -------
@@ -503,7 +504,7 @@ def get_null_dists(
     has_ranked = ranked.any()
     if not has_ranked:
         # No sampling call will validate the requested backend.
-        resolve_backend(backend)
+        resolve_backend(backend, "ap_nulls")
     out = np.full((len(confs), null_size), np.nan, dtype=np.float32)
     if has_ranked:
         out[ranked] = nulls.ap_nulls(confs[ranked], null_size, seed, backend=backend)
@@ -551,13 +552,13 @@ def p_values(
     progress_bar : bool
         Whether or not to show tqdm's progress bar.
     backend : str
-        ``"auto"`` (default), ``"numba"`` or ``"numpy"``, see
+        ``"auto"`` (default), ``"cuda"``, ``"numba"`` or ``"numpy"``, see
         :func:`get_null_dists`.
     max_workers : int, optional
         Threads of the NumPy backend (default: the CPUs this process may run
-        on). The Numba backend uses Numba's threads, set by
-        ``NUMBA_NUM_THREADS`` or ``numba.set_num_threads``. P-values do not
-        depend on the threads.
+        on). Numba uses its own thread settings (``NUMBA_NUM_THREADS`` or
+        ``numba.set_num_threads``). CUDA uses the GPU. P-values do not depend
+        on the threads.
 
     Returns
     -------

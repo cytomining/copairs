@@ -1,54 +1,56 @@
 """Numba kernels of the nulls and their p-value counts (optional dependency).
 
-Imported only through :func:`copairs.nulls.backend._import_numba_backend`. The
-AP null sampler, the joint mAP null and the label-permutation mAP null (of
-single-label and multilabel groups) compile the scalar reference functions of
+Imported by :mod:`copairs._backend` only: through
+:func:`copairs._backend.kernels` for the nulls, and by the check of whether
+Numba imports (:func:`copairs._backend.available_backends`); the AP stage
+does not import it. The AP null sampler, the joint mAP null and the
+label-permutation mAP null (of single-label and multilabel groups) compile
+the scalar reference functions of
 :mod:`copairs.nulls.sampler`, :mod:`copairs.nulls.joint` and
 :mod:`copairs.nulls.permutation` unchanged, so their samples are bitwise
-identical to the NumPy backend's.
+identical to the NumPy backend's. The p-value counts' binary search,
+:func:`copairs._search.upper_bound`, is the AP kernels' one; it lives outside
+:mod:`copairs.fastap`, so the nulls do not import the AP kernels.
 
 Callers may run these kernels from several threads (user threads, the
-permutation null's pool of groups). Parallel kernels launch one at a time
-(:func:`_launch`); the permutation null also has serial kernels that run on
-the calling thread without the GIL, so threads can run groups at once.
+permutation null's pool of groups). Parallel kernels launch one at a time,
+as the AP stage's do (:func:`copairs._numba_cache.launch`); the permutation
+null also has serial kernels that run on the calling thread without the
+GIL, so threads can run groups at once.
 """
-
-from pathlib import Path
 
 import numba
 import numpy as np
 
 from copairs.nulls import joint, permutation
+from copairs._search import upper_bound
 from copairs._numba_cache import launch as _launch
 from copairs._numba_cache import cached_njit
+from copairs.nulls.common import split_segments, segment_batches
 from copairs.nulls.philox import uniform53, philox4x32
 from copairs.nulls.pvalues import _GROUP_WORK_ROWS
 from copairs.nulls.sampler import gap_loop, _make_ap_sample, _make_gap_guided
 
-# The kernels compile functions of copairs.nulls' files, which Numba's cache
-# would not check (see copairs._numba_cache): an edit to any of them
-# recompiles every kernel.
-_SOURCES = tuple(sorted(str(path) for path in Path(__file__).parent.glob("*.py")))
-
+# The kernels compile functions of other files (copairs.nulls' and the
+# p-value counts' upper_bound in copairs._search), which Numba's cache would
+# not check: cached_njit keys them on all of copairs (see copairs._numba_cache).
 _philox_nb = numba.njit(inline="always")(philox4x32)
 _uniform_nb = numba.njit(inline="always")(uniform53)
-_gap_loop_nb = cached_njit(_SOURCES)(gap_loop)
-_ap_sample_nb = cached_njit(_SOURCES)(
+_gap_loop_nb = cached_njit()(gap_loop)
+_ap_sample_nb = cached_njit()(
     _make_ap_sample(
         _philox_nb,
         _uniform_nb,
         _gap_loop_nb,
-        cached_njit(_SOURCES)(_make_gap_guided(_gap_loop_nb, numba.njit)),
+        cached_njit()(_make_gap_guided(_gap_loop_nb, numba.njit)),
     )
 )
-_joint_sample_nb, _, _ = joint._make_sampler(
-    _philox_nb, _uniform_nb, cached_njit(_SOURCES)
-)
+_joint_sample_nb, _, _ = joint._make_sampler(_philox_nb, _uniform_nb, cached_njit())
 _draw_nb, _group_map_nb = permutation._make_kernels(
-    _philox_nb, _uniform_nb, cached_njit(_SOURCES)
+    _philox_nb, _uniform_nb, cached_njit()
 )
 _draw_pool_nb, _label_group_map_nb = permutation._make_label_kernels(
-    _philox_nb, _uniform_nb, cached_njit(_SOURCES)
+    _philox_nb, _uniform_nb, cached_njit()
 )
 # Samples or draws per parallel task; each task allocates its scratch once.
 _JOINT_TASK = 256
@@ -74,27 +76,13 @@ def ap_nulls(num_pos, total, k0, k1, start, out):
     _launch(_ap_nulls, num_pos, total, k0, k1, start, out)
 
 
-@cached_njit(_SOURCES, parallel=True)
+@cached_njit(parallel=True)
 def _ap_nulls(num_pos, total, k0, k1, start, out):
     n_conf, size = out.shape
     for flat in numba.prange(n_conf * size):
         c = flat // size
         t = flat - c * size
         out[c, t] = _ap_sample_nb(num_pos[c], total[c], start + t, k0[c], k1[c])
-
-
-@numba.njit(inline="always")
-def upper_bound(vals, lo, hi, key):
-    """First index in sorted ``vals[lo:hi]`` after ``key`` (NumPy order, NaN last)."""
-    key_nan = np.isnan(key)
-    while lo < hi:
-        mid = (lo + hi) >> 1
-        v = vals[mid]
-        if key_nan or (not np.isnan(v) and v <= key):
-            lo = mid + 1
-        else:
-            hi = mid
-    return lo
 
 
 # Upper bound on the per-block histograms of count_ge.
@@ -115,8 +103,8 @@ def count_ge(null, thr, ptr, counts):
     max_bins = max(2, _HIST_BYTES // 8)
     batches = [(0, len(rows))]
     if ptr[-1] - ptr[0] + len(rows) > max_bins:
-        rows, ptr = _split_segments(rows, ptr, max_bins - 1)
-        batches = _batches(ptr, max_bins)
+        rows, ptr = split_segments(rows, ptr, max_bins - 1)
+        batches = segment_batches(ptr, max_bins)
     for first, end in batches:
         bins = int(ptr[end] - ptr[first]) + end - first
         max_blocks = min(4 * threads(), max(1, _HIST_BYTES // (8 * bins)))
@@ -126,33 +114,7 @@ def count_ge(null, thr, ptr, counts):
         )  # fmt: skip
 
 
-def _batches(ptr, max_bins):
-    """Consecutive segments ``[first, end)`` with at most ``max_bins`` bins each.
-
-    A segment has a bin per score plus one; each must fit ``max_bins`` alone.
-    """
-    out, first = [], 0
-    for end in range(1, len(ptr)):
-        if ptr[end] - ptr[first] + end - first > max_bins:
-            out.append((first, end - 1))
-            first = end - 1
-    out.append((first, len(ptr) - 1))
-    return out
-
-
-def _split_segments(rows, ptr, max_scores):
-    """Split each segment ``ptr[s]:ptr[s + 1]`` into pieces of ``max_scores`` or fewer."""
-    lengths = np.diff(ptr)
-    pieces = np.maximum(1, -(-lengths // max_scores))
-    piece_rows = np.repeat(rows, pieces)
-    first = np.repeat(np.cumsum(pieces) - pieces, pieces)
-    starts = (
-        np.repeat(ptr[:-1], pieces) + (np.arange(len(piece_rows)) - first) * max_scores
-    )
-    return piece_rows, np.append(starts, ptr[-1])
-
-
-@cached_njit(_SOURCES, parallel=True)
+@cached_njit(parallel=True)
 def _count_ge_kernel(null, rows, thr, ptr, counts, max_blocks):
     """Count segment ``s``'s scores ``thr[ptr[s]:ptr[s + 1]]`` on ``null[rows[s]]``."""
     n_seg = len(rows)
@@ -201,7 +163,7 @@ def group_ge(null, ptr, conf_ix, conf_cnt, n_group, thr, counts):
     _launch(_group_ge, *args)
 
 
-@cached_njit(_SOURCES, parallel=True)
+@cached_njit(parallel=True)
 def _group_ge(null, ptr, conf_ix, conf_cnt, n_group, thr, counts, n_blocks):
     """Count group ``g``'s null means at least ``thr[g]`` in ``n_blocks`` blocks."""
     n_groups = len(ptr) - 1
@@ -238,7 +200,7 @@ def joint_nulls(
     )  # fmt: skip
 
 
-@cached_njit(_SOURCES, parallel=True)
+@cached_njit(parallel=True)
 def _joint_nulls(
     mem_ptr, num_pos, num_neg, edge_ptr, inc_ptr, inc_edge, k0, k1, sigs, start, out
 ):
@@ -261,7 +223,7 @@ def _joint_nulls(
             )  # fmt: skip
 
 
-@cached_njit(_SOURCES, nogil=True)
+@cached_njit(nogil=True)
 def _permutation_maps(
     n, n_block, bm_ptr, bm_slot, cr_lo, cr_hi, k0, k1, slot_block, adjm, deg, kmu,
     krr, gptr, grow, smr_ptr, smr, srr_ptr, srr, rmu, rcm, rrr, ranked, start, out,
@@ -286,7 +248,7 @@ def _permutation_maps(
         )  # fmt: skip
 
 
-@cached_njit(_SOURCES, parallel=True, nogil=True)
+@cached_njit(parallel=True, nogil=True)
 def _permutation_maps_parallel(
     n, n_block, bm_ptr, bm_slot, cr_lo, cr_hi, k0, k1, slot_block, adjm, deg, kmu,
     krr, gptr, grow, smr_ptr, smr, srr_ptr, srr, rmu, rcm, rrr, ranked, start, out,
@@ -303,7 +265,7 @@ def _permutation_maps_parallel(
         )  # fmt: skip
 
 
-@cached_njit(_SOURCES, nogil=True)
+@cached_njit(nogil=True)
 def _permutation_identity(
     pm, n, slot_block, adjm, deg, kmu, krr, gptr, grow, smr_ptr, smr, srr_ptr, srr,
     rmu, rcm, rrr, ranked,
@@ -324,7 +286,7 @@ def _permutation_identity(
     )  # fmt: skip
 
 
-@cached_njit(_SOURCES, nogil=True)
+@cached_njit(nogil=True)
 def _label_maps(
     n_block, bm_ptr, bm_slot, cr_lo, cr_hi, k0, k1, n, adjm, deg, keys,
     rank_table, ranked, nptr, nrow, nbits, loc, lone, gptr, grow, start, out,
@@ -348,7 +310,7 @@ def _label_maps(
         )  # fmt: skip
 
 
-@cached_njit(_SOURCES, parallel=True, nogil=True)
+@cached_njit(parallel=True, nogil=True)
 def _label_maps_parallel(
     n_block, bm_ptr, bm_slot, cr_lo, cr_hi, k0, k1, n, adjm, deg, keys,
     rank_table, ranked, nptr, nrow, nbits, loc, lone, gptr, grow, start, out,
@@ -365,7 +327,7 @@ def _label_maps_parallel(
         )  # fmt: skip
 
 
-@cached_njit(_SOURCES, nogil=True)
+@cached_njit(nogil=True)
 def _label_identity(
     pm, n, adjm, deg, keys, rank_table, ranked, nptr, nrow, nbits, loc, lone, gptr,
     grow,

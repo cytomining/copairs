@@ -14,7 +14,7 @@ import operator
 import numba
 import numpy as np
 
-from copairs.fastap import ranking
+from copairs._backend import backend_module
 from copairs._numba_cache import launch, cached_njit
 from copairs.fastap.ranking import _rank_key, upper_bound, ap_from_counts
 from copairs.fastap.similarity import _ROW_BLOCK, _unit_rows
@@ -39,9 +39,9 @@ def unit_rows(feats, normalized: bool = False) -> np.ndarray:
     return x
 
 
-# _row_ap compiles functions of ranking.py, which Numba's cache would not see
-# (see copairs._numba_cache).
-@cached_njit((__file__, ranking.__file__), parallel=True)
+# _row_ap compiles ranking's device functions, which Numba's cache would not
+# see (see copairs._numba_cache).
+@cached_njit(parallel=True)
 def _row_ap(sims, k, out, n_tasks):
     """AP of each ``(draw, query)`` row of ``sims`` with shape ``(n_rows, k + m)``.
 
@@ -83,14 +83,23 @@ def _drawn_rows(feats: np.ndarray, idx: np.ndarray) -> tuple[np.ndarray, np.ndar
     return feats[used], position[idx]
 
 
-def _chunk(n_draws: int, k: int, m: int, d: int, budget_bytes: int) -> int:
+def _bytes_per_draw(k: int, m: int, d: int) -> int:
+    return 4 * (k + m) * (d + k)
+
+
+def _chunk(
+    n_draws: int,
+    per_draw: int,
+    budget_bytes: int,
+    *,
+    extra_per_batched_draw: int = 0,
+) -> int:
     budget_bytes = operator.index(budget_bytes)
     if budget_bytes <= 0:
         raise ValueError("budget_bytes must be positive")
-    per_draw = 4 * (k + m) * (d + k)
     if n_draws and per_draw > budget_bytes:
         raise ValueError(f"one draw needs {per_draw} bytes, exceeding budget_bytes")
-    return max(1, min(n_draws, budget_bytes // per_draw))
+    return max(1, min(n_draws, budget_bytes // (per_draw + extra_per_batched_draw)))
 
 
 def _draw_average_precisions(
@@ -99,6 +108,7 @@ def _draw_average_precisions(
     references,
     normalized: bool = False,
     budget_bytes: int = DEFAULT_BUDGET,
+    backend: str = "numba",
 ) -> np.ndarray:
     """Average precision of every query of every draw.
 
@@ -118,7 +128,16 @@ def _draw_average_precisions(
         checked: zero-norm or non-finite rows raise ValueError when drawn.
     budget_bytes : int
         Positive byte limit for the gathered feature and similarity arrays
-        in each chunk. Raises ValueError if a nonempty batch cannot fit one draw.
+        in each chunk. For ``"cuda"``, this bounds GPU memory for those arrays
+        and their contiguous matrix multiplication operands. Raises ValueError
+        if a nonempty batch cannot fit one draw.
+    backend : {"numba", "cuda"}
+        ``"cuda"`` (``pip install 'copairs[gpu]'``) computes similarities and
+        APs on the GPU, except for draws whose queries' keys and bins (8 bytes
+        per query) exceed the 48 KiB of shared memory its kernel gets: those
+        run on Numba. Its batched
+        similarities sum in another order, so they match Numba's to float32
+        rounding and near-ties can rank differently.
 
     Returns
     -------
@@ -141,14 +160,30 @@ def _draw_average_precisions(
         if idx.min() < 0 or int(idx.max()) >= len(feats):
             raise ValueError(f"indices must address the {len(feats)} rows of feats")
     feats = np.asarray(feats)
-    step = _chunk(n_draws, k, m, feats.shape[1], budget_bytes)
+    _chunk(n_draws, _bytes_per_draw(k, m, feats.shape[1]), budget_bytes)
     # Validated indices fit int64. Empty inputs may have NumPy's default dtype.
     idx = np.concatenate(
         [queries, references], axis=1, dtype=np.int64, casting="unsafe"
     )
     feats, idx = _drawn_rows(feats, idx)
     x = unit_rows(feats, normalized)
+    if backend == "numba":
+        return draw_aps(x, idx, k, budget_bytes)
+    if backend == "cuda":
+        return backend_module(backend).draw_aps(x, idx, k, budget_bytes)
+    raise ValueError("backend must be 'numba' or 'cuda': draws have no NumPy code.")
+
+
+def draw_aps(x: np.ndarray, idx: np.ndarray, k: int, budget_bytes: int) -> np.ndarray:
+    """``backend="numba"`` of :func:`_draw_average_precisions`.
+
+    Takes its checked float32 unit rows ``x`` and ``(n_draws, k + m)`` row
+    indices ``idx`` (queries first). Each chunk of draws' similarities comes
+    from one batched matrix product.
+    """
+    n_draws, m = len(idx), idx.shape[1] - k
     out = np.empty((n_draws, k), dtype=np.float64)
+    step = _chunk(n_draws, _bytes_per_draw(k, m, x.shape[1]), budget_bytes)
     for start in range(0, n_draws, step):
         sl = slice(start, start + step)
         rows = x[idx[sl]]  # (b, k + m, d)

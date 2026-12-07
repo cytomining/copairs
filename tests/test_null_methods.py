@@ -1,6 +1,7 @@
 """Tests for backend= of copairs' public AP and mAP p-value functions, and their nulls."""
 
 from pathlib import Path
+from importlib import import_module
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -93,7 +94,7 @@ def test_frame_p_values(backend):
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_copied_map_matches_brute_force(backend):
+def test_copied_map_matches_brute_force(backend, monkeypatch):
     """Copied mAP p-values count group means of the exact AP nulls, ties as ``>=``."""
     rng = np.random.default_rng(2)
     frame = random_ap_frame(rng, n=200, n_groups=30)
@@ -102,6 +103,17 @@ def test_copied_map_matches_brute_force(backend):
     frame.loc[:2, ["n_pos_pairs", "n_total_pairs"]] = [3, 10]
     tied = nulls.ap_nulls([[3, 10]], 1, seed=6, dtype=np.float64)[0, 0]
     frame.loc[:2, "average_precision"] = tied
+    launched = []
+    if backend == "cuda":
+        cuda = import_module("copairs._cuda")
+        kernel = cuda.kernel
+
+        def record_kernel(source, name):
+            launched.append(name)
+            return kernel(source, name)
+
+        monkeypatch.setattr(cuda, "kernel", record_kernel)
+
     result = mean_average_precision(
         frame,
         ["g"],
@@ -112,6 +124,8 @@ def test_copied_map_matches_brute_force(backend):
         null="copied",
         backend=backend,
     )
+    if backend == "cuda":
+        assert {"ap_nulls_f64", "group_ge"} <= set(launched)
     confs, rev_ix = np.unique(
         frame[["n_pos_pairs", "n_total_pairs"]].values, axis=0, return_inverse=True
     )
@@ -286,7 +300,8 @@ def test_float32_scores_count_ties(backend):
 def test_max_workers_sets_numpy_threads(backend, monkeypatch):
     """max_workers sets the NumPy sampler's threads; p-values do not depend on it.
 
-    Numba runs on its own threads, so its calls open no NumPy thread pool.
+    Numba and CUDA run on their own threads, so their calls open no NumPy
+    thread pool.
     """
     monkeypatch.setattr(sampler, "_numpy_workers", lambda: 16)
     pools = []
@@ -311,7 +326,7 @@ def test_max_workers_sets_numpy_threads(backend, monkeypatch):
         for workers in (None, 1, 4):
             pools.clear()
             got[workers] = run(workers)
-            if backend == "numba":
+            if backend in ("numba", "cuda"):
                 assert pools == [], name
             else:  # one worker samples without a pool
                 assert max(pools, default=1) == (workers or 16), (name, pools)

@@ -8,10 +8,13 @@ label-permutation mAP nulls.
 
 :mod:`copairs.nulls.sampler` samples AP nulls exactly, and
 :mod:`copairs.nulls.pvalues` streams AP and mAP p-values against them in
-bounded memory. Every null has two backends: ``"numba"`` (optional, ``pip
-install 'copairs[numba]'``; kernels in :mod:`copairs.nulls._numba`) and
-``"numpy"``, bitwise identical; ``"auto"`` picks Numba when it imports
-(:func:`~copairs.nulls.backend.resolve_backend`).
+bounded memory. Every null has two CPU backends: ``"numba"`` (optional,
+``pip install 'copairs[numba]'``; kernels in :mod:`copairs.nulls._numba`)
+and ``"numpy"``, bitwise identical; ``"auto"`` picks Numba when it imports
+(:func:`~copairs.nulls.backend.resolve_backend`). The AP nulls and their
+p-values also run on ``"cuda"`` (optional, ``pip install 'copairs[gpu]'``),
+only when asked for (see :mod:`copairs.nulls.cuda`); the joint and
+permutation nulls run on Numba under it.
 """
 
 from copairs.nulls import joint, permutation

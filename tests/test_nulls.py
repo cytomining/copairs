@@ -2,8 +2,6 @@
 
 import os
 import sys
-import json
-import shutil
 import itertools
 import subprocess
 import tracemalloc
@@ -14,19 +12,21 @@ import numpy as np
 import pytest
 from scipy.stats import chisquare
 
-import copairs
 from copairs import nulls
 from copairs.nulls import common, philox, backend, pvalues, sampler
 from tests.helpers import (
+    run_on_copy,
+    copy_copairs,
     exact_ap_null,
+    without_modules,
     brute_ap_pvalues,
     brute_group_nulls,
     brute_map_pvalues,
 )
+from tests.markers import HAS_NUMBA
 from copairs.map.normalization import expected_ap
 
 BACKENDS = nulls.available_backends()
-HAS_NUMBA = importlib.util.find_spec("numba") is not None
 CONFS = np.array(
     [[1, 1], [1, 7], [2, 2], [3, 10], [5, 20], [9, 49], [40, 45], [99, 1099], [3, 1000]]
 )
@@ -165,9 +165,15 @@ def scalar_nulls(confs, null_size, seed):
 
 
 def test_available_backends():
-    """NumPy is always available; Numba exactly when it is installed, and first."""
-    assert BACKENDS == (["numba", "numpy"] if HAS_NUMBA else ["numpy"])
-    assert nulls.resolve_backend("auto") == BACKENDS[0]
+    """NumPy is always available and last, Numba exactly when it is installed.
+
+    CUDA comes first when a GPU is usable (tests/test_cuda.py).
+    """
+    assert backend.available_backends is nulls.available_backends
+    cpu = [b for b in BACKENDS if b != "cuda"]
+    assert cpu == (["numba", "numpy"] if HAS_NUMBA else ["numpy"])
+    assert BACKENDS in (cpu, ["cuda", *cpu])
+    assert nulls.resolve_backend("auto") == cpu[0]  # never "cuda"
 
 
 def test_auto_looks_for_numba_once(monkeypatch):
@@ -184,8 +190,9 @@ def test_auto_looks_for_numba_once(monkeypatch):
         return find_spec(name, *args)
 
     monkeypatch.setattr(importlib.util, "find_spec", recorded)
+    auto = [b for b in BACKENDS if b != "cuda"][0]  # "auto" never picks the GPU
     for _ in range(3):
-        assert nulls.resolve_backend("auto") == BACKENDS[0]
+        assert nulls.resolve_backend("auto") == auto
         assert nulls.available_backends() == BACKENDS
     assert looked == []
 
@@ -411,9 +418,10 @@ def test_backend_validation():
     with pytest.raises(ValueError, match="unknown backend"):
         nulls.resolve_backend("tpu")
     with pytest.raises(ValueError, match="unknown backend"):
-        nulls.ap_nulls(CONFS, 4, seed=0, backend="cuda")
-    for name in backend.BACKENDS:
+        nulls.ap_nulls(CONFS, 4, seed=0, backend="gpu")
+    for name in backend.BACKENDS:  # valid names, whether installed or not
         backend.check_backend(name)
+    assert "cuda" in backend.BACKENDS
 
 
 @pytest.mark.parametrize("statistic", ["ap", "copied_map", "copied_map_column"])
@@ -561,27 +569,9 @@ def test_unseeded_pvalues_are_fresh():
     assert not np.array_equal(a, b)
 
 
-# Makes numba unimportable in a child interpreter, as if it were not installed.
-_WITHOUT_NUMBA = """
-import sys
-import importlib.util
-from importlib.abc import MetaPathFinder
-
-BLOCKED = ("numba", "llvmlite")
-
-
-class Block(MetaPathFinder):
-    def find_spec(self, name, path=None, target=None):
-        if name.split(".")[0] in BLOCKED:
-            raise ModuleNotFoundError(f"No module named {name!r}", name=name)
-
-
-_find_spec = importlib.util.find_spec
-importlib.util.find_spec = lambda name, *args: (
-    None if name.split(".")[0] in BLOCKED else _find_spec(name, *args)
-)
-sys.meta_path.insert(0, Block())
-"""
+# Makes numba (and CuPy, so that "auto" has only NumPy left) unimportable in a
+# child interpreter, as if they were not installed.
+_WITHOUT_NUMBA = without_modules("numba", "llvmlite", "cupy")
 
 
 def run_python(
@@ -681,7 +671,8 @@ def test_auto_falls_back_when_numba_fails_to_import(tmp_path):
         filter(None, (str(tmp_path), os.environ.get("PYTHONPATH")))
     )
     out = run_python(
-        """
+        without_modules("cupy")
+        + """
 import warnings
 import numpy as np
 import pandas as pd
@@ -727,6 +718,41 @@ print(list(p), list(m["p_value"]))
         env={**os.environ, "PYTHONPATH": python_path},
     )
     assert out.strip()
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "nulls.available_backends()",
+        "nulls.ap_nulls([[2, 5]], 4, 0)",
+        "compute.p_values(np.array([0.5]), [[2, 10]], 100, 0, progress_bar=False)",
+    ],
+)
+def test_broken_numba_warning_points_at_the_call(tmp_path, call):
+    """The broken-Numba warning points at the call into copairs that looked it up.
+
+    However deep in copairs the first lookup of "auto" runs.
+    """
+    fake = tmp_path / "numba"
+    fake.mkdir()
+    (fake / "__init__.py").write_text('raise ImportError("simulated broken numba")\n')
+    out = run_python(
+        without_modules("cupy")
+        + f"""
+import sys, warnings
+sys.path.insert(0, {str(tmp_path)!r})
+import numpy as np
+from copairs import nulls, compute
+
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    {call}
+shown = [w for w in caught if w.category is RuntimeWarning]
+assert len(shown) == 1, [str(w.message) for w in shown]
+print(shown[0].filename)
+"""
+    )
+    assert out.strip() == "<string>"
 
 
 def test_import_does_not_load_numba():
@@ -879,9 +905,9 @@ def test_numba_group_counts_independent_of_blocks(n_blocks):
     np.testing.assert_array_equal(counts, expected)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", [name for name in BACKENDS if name != "cuda"])
 def test_map_pvalues_counts_within_budget(backend, monkeypatch):
-    """The mAP counts' temporaries fit the budget next to the null chunk.
+    """The CPU mAP counts' temporaries fit the budget next to the null chunk.
 
     The budget holds a chunk of 2**15 samples of one configuration, for 2**17
     groups. Numba's count held a slot per group and block of 2**14 samples, 2
@@ -920,11 +946,12 @@ def test_map_pvalues_counts_within_budget(backend, monkeypatch):
     monkeypatch.setattr(owner, name, measured)
     got = nulls.map_pvalues(scores, *groups(n_groups), **kwargs)
     np.testing.assert_array_equal(got, expected[np.arange(n_groups) % len(levels)])
-    assert peaks and max(peaks) <= budget, max(peaks) / budget
+    assert peaks
+    assert max(peaks) <= budget, max(peaks) / budget
 
 
-# Numba and NumPy nulls, and the cache hits of the Numba kernel, of a copy of
-# copairs in the directory argv[1].
+# Numba and NumPy nulls, Numba p-values, and the cache hits of the sampler and
+# count kernels, of a copy of copairs in the directory argv[1].
 _CACHE_PROBE = """
 import sys, json
 import numpy as np
@@ -936,46 +963,56 @@ assert copairs.__file__.startswith(sys.argv[1]), copairs.__file__
 confs = np.array([[1, 7], [3, 10], [9, 49], [3, 1000]])
 nb = nulls.ap_nulls(confs, 50, 0, backend="numba", dtype=np.float64)
 ref = nulls.ap_nulls(confs, 50, 0, backend="numpy", dtype=np.float64)
-hits = sum(_numba._ap_nulls.stats.cache_hits.values())
-print(json.dumps({"numba": nb.tolist(), "numpy": ref.tolist(), "hits": hits}))
+scores = np.linspace(0.05, 0.95, 12)
+p = nulls.ap_pvalues(scores, np.arange(12) % 4, confs, 200, 0, backend="numba")
+hits = [sum(k.stats.cache_hits.values()) for k in (_numba._ap_nulls, _numba._count_ge_kernel)]
+print(json.dumps({"numba": nb.tolist(), "numpy": ref.tolist(), "pvalues": p.tolist(),
+                  "hits": hits}))
 """
 
 
 @pytest.mark.parametrize(
-    "name,old,new",
+    "path,old,new,changed",
     [
-        ("philox.py", ") * INV_2_53\n", ") * (INV_2_53 * 0.5)\n"),
-        ("sampler.py", "    while quot > u:\n", "    while quot > 0.5 * u:\n"),
+        ("nulls/philox.py", ") * INV_2_53\n", ") * (INV_2_53 * 0.5)\n", "all"),
+        (
+            "nulls/sampler.py",
+            "    while quot > u:\n",
+            "    while quot > 0.5 * u:\n",
+            "numba",
+        ),
+        ("_search.py", "v <= key)", "v <= key + 0.25)", "pvalues"),
     ],
+    ids=["philox", "sampler", "upper_bound"],
 )
-def test_numba_cache_follows_edits_to_compiled_files(tmp_path, name, old, new):
+def test_numba_cache_follows_edits_to_compiled_files(tmp_path, path, old, new, changed):
     """Cached Numba kernels follow edits to the files of the functions they compile.
 
     Numba checks a cached kernel only against its own file. The kernel of
-    ``ap_nulls`` compiles the sampler, which compiles Philox: an edit to
-    either must reach the Numba nulls in the next process, while a process
-    after an unchanged one still loads the kernel from the cache.
+    ``ap_nulls`` compiles the sampler, which compiles Philox, and the count
+    kernel inlines ``upper_bound`` from _search.py. After an edit, the next
+    process gives the values of a process with an empty cache, while a
+    process after an unchanged one loads both kernels from the cache. Philox
+    is the NumPy sampler's too; its gap loop is not, and the counts read the
+    Numba samples.
     """
     pytest.importorskip("numba")
-    shutil.copytree(
-        Path(copairs.__file__).parent,
-        tmp_path / "copairs",
-        ignore=shutil.ignore_patterns("__pycache__"),
-    )
-    env = {**os.environ, "NUMBA_CACHE_DIR": str(tmp_path / "numba_cache")}
-
-    def run():
-        return json.loads(
-            run_python(_CACHE_PROBE, str(tmp_path), cwd=tmp_path, env=env)
-        )
-
-    before = run()
-    assert run()["hits"] == 1
-    source = tmp_path / "copairs" / "nulls" / name
+    copy_copairs(tmp_path)
+    before = run_on_copy(tmp_path, _CACHE_PROBE)
+    assert run_on_copy(tmp_path, _CACHE_PROBE)["hits"] == [1, 1]
+    source = tmp_path / "copairs" / path
     text = source.read_text()
     assert text.count(old) == 1
     source.write_text(text.replace(old, new))
-    after = run()
-    assert after["numba"] != before["numba"]
-    if name == "philox.py":  # the NumPy sampler shares Philox, not gap_loop
-        assert after["numba"] == after["numpy"] != before["numpy"]
+    after = run_on_copy(tmp_path, _CACHE_PROBE)
+    fresh = run_on_copy(tmp_path, _CACHE_PROBE, cache="empty_cache")
+    changed = {
+        "all": {"numba", "numpy", "pvalues"},
+        "numba": {"numba", "pvalues"},
+        "pvalues": {"pvalues"},
+    }[changed]
+    for key in ("numba", "numpy", "pvalues"):
+        assert after[key] == fresh[key], key
+        assert (after[key] != before[key]) == (key in changed), key
+    if "numpy" in changed:  # the Numba sampler compiled the edited Philox
+        assert after["numba"] == after["numpy"]

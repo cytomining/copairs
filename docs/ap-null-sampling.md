@@ -29,6 +29,8 @@ full array. Use the p-value functions to process draws in chunks.
 
 ## Choose a backend
 
+See [GPU acceleration](cuda.md) for AP and copied mAP sampling on CUDA.
+
 `backend="auto"` selects Numba when it imports and NumPy otherwise. Both
 engines return the same draws and p-values for the same copairs revision. Install
 the optional accelerator with `pip install 'copairs[numba]'`, or choose an
