@@ -396,6 +396,31 @@ def test_backend_validation():
         backend.check_backend(name)
 
 
+@pytest.mark.parametrize("statistic", ["ap", "copied_map"])
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_pvalues_preserve_missing_observations(statistic, backend):
+    """A missing observation stays missing and does not affect finite p-values."""
+    confs = np.array([[1, 3]])
+
+    def run(scores, engine):
+        n = len(scores)
+        conf_ix = np.zeros(n, dtype=np.int64)
+        if statistic == "ap":
+            return nulls.ap_pvalues(scores, conf_ix, confs, 999, 1, backend=engine)
+        return nulls.map_pvalues(
+            scores, np.arange(n + 1), conf_ix, np.ones(n, dtype=np.int64),
+            confs, 999, 1, backend=engine,
+        )  # fmt: skip
+
+    scores = np.array([np.nan, 0.5])
+    got = run(scores, backend)
+    reference = run(scores, "numpy")
+    np.testing.assert_array_equal(np.isnan(got), [True, False])
+    np.testing.assert_array_equal(np.isnan(got), np.isnan(reference))
+    np.testing.assert_array_equal(got[1:], reference[1:])
+    np.testing.assert_array_equal(got[1:], run(scores[1:], backend))
+
+
 def test_ap_pvalues_validates_conf_ix():
     """Scores pointing outside confs raise instead of being dropped."""
     with pytest.raises(ValueError):
