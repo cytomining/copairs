@@ -169,6 +169,7 @@ def test_available_backends():
 
     CUDA comes first when a GPU is usable (tests/test_cuda.py).
     """
+    assert backend.available_backends is nulls.available_backends
     cpu = [b for b in BACKENDS if b != "cuda"]
     assert cpu == (["numba", "numpy"] if HAS_NUMBA else ["numpy"])
     assert BACKENDS in (cpu, ["cuda", *cpu])

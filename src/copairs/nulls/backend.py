@@ -8,6 +8,7 @@ Numba (:func:`copairs._backend.available_backends` lists both).
 """
 
 from copairs._backend import kernels, cpu_backends, step_backend
+from copairs._backend import available_backends as available_backends
 
 BACKENDS = ("auto", "cuda", "numba", "numpy")
 
