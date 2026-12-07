@@ -1,8 +1,11 @@
 """Functions for normalizing Average Precision scores."""
 
-from typing import Tuple, Union
+from typing import Tuple, Union, Literal
 
 import numpy as np
+
+from copairs._backend import backend_module
+from copairs._ap_counts import unique_ap_counts
 
 
 def harmonic_number(n: int) -> float:
@@ -72,6 +75,7 @@ def normalize_ap(
     M: Union[int, np.ndarray],
     N: Union[int, np.ndarray],
     eps: float = 1e-10,
+    backend: Literal["numpy", "numba"] = "numpy",
 ) -> Union[float, np.ndarray]:
     """Normalize Average Precision scores to be scale-independent.
 
@@ -88,6 +92,11 @@ def normalize_ap(
         Number of negative items for each AP score.
     eps : float
         Small epsilon to avoid division by zero when μ₀ ≈ 1.
+    backend : {"numpy", "numba"}
+        Both backends evaluate each distinct ``(M, N)`` once per call.
+        ``"numpy"`` (default) uses :func:`expected_ap`. ``"numba"`` (install
+        ``copairs[numba]``) tabulates harmonic numbers for supported rank-list
+        lengths. The backends give bitwise-identical results.
 
     Returns
     -------
@@ -100,6 +109,8 @@ def normalize_ap(
     - Normalized AP = 1 when performance is perfect
     - Negative values indicate worse-than-random performance
     """
+    fastap = backend_module(backend)
+
     # Handle scalar or array inputs
     is_scalar = np.isscalar(ap)
 
@@ -118,12 +129,21 @@ def normalize_ap(
             f"Array lengths must match: ap={len(ap)}, M={len(M)}, N={len(N)}"
         )
 
-    # Compute expected AP for each configuration
-    mu0 = np.zeros_like(ap, dtype=float)
-    for i in range(len(ap)):
-        M_i = M[i] if len(M) > 1 else M[0]
-        N_i = N[i] if len(N) > 1 else N[0]
-        mu0[i] = expected_ap(int(M_i), int(N_i))
+    # Each count row holds one value, including in a column vector.
+    M = np.broadcast_to(M.reshape(len(M)), len(ap))
+    N = np.broadcast_to(N.reshape(len(N)), len(ap))
+
+    if fastap is not None:
+        mu0 = fastap.expected_ap_array(M, N)
+    else:
+        positives, negatives, inverse = unique_ap_counts(M, N)
+        baselines = np.fromiter(
+            (expected_ap(int(m), int(n)) for m, n in zip(positives, negatives)),
+            dtype=float,
+            count=len(positives),
+        )
+        mu0 = baselines[inverse]
+    mu0 = mu0.reshape((-1,) + (1,) * (ap.ndim - 1))
 
     # Normalize: (AP - μ₀) / (1 - μ₀)
     # Use eps to avoid division by zero when μ₀ ≈ 1

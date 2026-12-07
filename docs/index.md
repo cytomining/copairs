@@ -18,6 +18,7 @@ pip install copairs
   with pair metadata, multilabel profiles, and resource limits.
 - [AP null sampling](ap-null-sampling.md) for seeded results, caching, and
   optional acceleration.
+- [AP performance](ap-performance.md) for accelerating AP computation.
 - [Examples](examples/README.md) for finding pairs and running AP and mAP
   analyses.
 
