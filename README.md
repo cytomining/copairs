@@ -14,16 +14,16 @@ pip install copairs
 
 ## Documentation
 
-- [Example notebooks](docs/examples/README.md) for finding pairs and measuring
+- [Example notebooks](https://cytomining.github.io/copairs/examples/) for finding pairs and measuring
   phenotypic activity and consistency.
-- [mAP null distributions](docs/map-nulls.md) for choosing a statistical model.
-- [AP null sampling](docs/ap-null-sampling.md) for reproducibility and faster
+- [mAP null distributions](https://cytomining.github.io/copairs/map-nulls/) for choosing a statistical model.
+- [AP null sampling](https://cytomining.github.io/copairs/ap-null-sampling/) for reproducibility and faster
   sampling.
-- [AP performance](docs/ap-performance.md) for optional acceleration.
-- [API reference](docs/api/index.md) for functions and parameters.
-- [Contributing](CONTRIBUTING.md) for development and testing.
+- [AP performance](https://cytomining.github.io/copairs/ap-performance/) for optional acceleration.
+- [API reference](https://cytomining.github.io/copairs/api/) for functions and parameters.
+- [Contributing](https://github.com/cytomining/copairs/blob/main/CONTRIBUTING.md) for development and testing.
 
 ## Citation
 
 If you use copairs in your research, cite [Kalinin et al., *Nature Communications*
-(2025)](https://doi.org/10.1038/s41467-025-60306-2). [BibTeX](docs/index.md#citation)
+(2025)](https://doi.org/10.1038/s41467-025-60306-2). [BibTeX](https://cytomining.github.io/copairs/#citation)
