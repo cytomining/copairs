@@ -57,19 +57,30 @@ def resolve_seed(seed: int | None) -> int:
     return seed
 
 
+def _check_integer(value, message: str, *, low: int, high: int | None = None) -> int:
+    """Return ``value`` as an int in ``[low, high)``, unbounded above for no ``high``.
+
+    Raises ValueError with ``message.format(value)`` for booleans, objects
+    without ``__index__`` and integers out of range.
+    """
+    try:
+        if isinstance(value, (bool, np.bool_)):
+            raise TypeError
+        integer = integer_index(value)
+        if integer < low or (high is not None and integer >= high):
+            raise ValueError
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(message.format(value)) from None
+    return integer
+
+
 def check_seed(seed: int | None) -> int | None:
     """Return ``None`` or a validated Philox seed in ``[0, 2**64)``."""
     if seed is None:
         return None
-    try:
-        if isinstance(seed, (bool, np.bool_)):
-            raise TypeError
-        value = integer_index(seed)
-        if not 0 <= value < 2**64:
-            raise ValueError
-    except (TypeError, ValueError, OverflowError):
-        raise ValueError(f"seed must be an integer in [0, 2**64), got {seed}") from None
-    return value
+    return _check_integer(
+        seed, "seed must be an integer in [0, 2**64), got {}", low=0, high=2**64
+    )
 
 
 def stream_key(seed: int, obj, suffix: str = "") -> tuple[np.uint64, np.uint64]:
@@ -84,15 +95,9 @@ def check_max_workers(max_workers):
     """Validate concurrency before dispatch, including scores-only calls."""
     if max_workers is None:
         return None
-    try:
-        if isinstance(max_workers, (bool, np.bool_)):
-            raise TypeError
-        workers = integer_index(max_workers)
-        if workers <= 0:
-            raise ValueError
-    except (TypeError, ValueError, OverflowError):
-        raise ValueError("max_workers must be a positive integer or None") from None
-    return workers
+    return _check_integer(
+        max_workers, "max_workers must be a positive integer or None", low=1
+    )
 
 
 def check_null_size(null_size: int) -> int:
