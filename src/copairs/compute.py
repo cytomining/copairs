@@ -125,6 +125,16 @@ def batch_processing(
     return batched_fn
 
 
+def _rescaled_unit_rows(samples: np.ndarray, *, center: bool = False) -> np.ndarray:
+    """Normalize rows after removing a power-of-two scale from each row."""
+    samples = samples.astype(np.result_type(samples, np.float64), copy=False)
+    exponent = np.frexp(np.abs(samples).max(axis=1, keepdims=True))[1]
+    rows = np.ldexp(samples, -exponent)
+    if center:
+        rows -= rows.mean(axis=1, keepdims=True)
+    return rows / np.linalg.norm(rows, axis=1, keepdims=True)
+
+
 def pairwise_corr(x_sample: np.ndarray, y_sample: np.ndarray) -> np.ndarray:
     """Compute the Pearson correlation coefficient for paired rows of two matrices.
 
@@ -141,23 +151,21 @@ def pairwise_corr(x_sample: np.ndarray, y_sample: np.ndarray) -> np.ndarray:
         A 1D array of Pearson correlation coefficients for each row pair in
         `x_sample` and `y_sample`.
     """
-    # Compute the mean for each row
-    x_mean = x_sample.mean(axis=1, keepdims=True)
-    y_mean = y_sample.mean(axis=1, keepdims=True)
-
-    # Center the rows by subtracting the mean
-    x_center = x_sample - x_mean
-    y_center = y_sample - y_mean
-
-    # Compute the numerator (dot product of centered vectors)
-    numer = (x_center * y_center).sum(axis=1)
-
-    # Compute the denominator (product of vector magnitudes)
-    denom = (x_center**2).sum(axis=1) * (y_center**2).sum(axis=1)
-    denom = np.sqrt(denom)
-
-    # Calculate correlation coefficients
-    corrs = numer / denom
+    with np.errstate(over="ignore", under="ignore", invalid="ignore", divide="ignore"):
+        x_center = x_sample - x_sample.mean(axis=1, keepdims=True)
+        y_center = y_sample - y_sample.mean(axis=1, keepdims=True)
+        numer = (x_center * y_center).sum(axis=1)
+        denom_sq = (x_center**2).sum(axis=1) * (y_center**2).sum(axis=1)
+        corrs = numer / np.sqrt(denom_sq)
+        unsafe = (
+            ~np.isfinite(corrs)
+            | ~np.isfinite(denom_sq)
+            | (denom_sq < np.finfo(denom_sq.dtype).tiny)
+        )
+        if unsafe.any():
+            x_norm = _rescaled_unit_rows(x_sample[unsafe], center=True)
+            y_norm = _rescaled_unit_rows(y_sample[unsafe], center=True)
+            corrs[unsafe] = (x_norm * y_norm).sum(axis=1)
     return corrs
 
 
@@ -176,13 +184,16 @@ def pairwise_cosine(x_sample: np.ndarray, y_sample: np.ndarray) -> np.ndarray:
     np.ndarray
         A 1D array of cosine similarity scores for each row pair in `x_sample` and `y_sample`.
     """
-    # Normalize each row to unit vectors
-    x_norm = x_sample / np.linalg.norm(x_sample, axis=1)[:, np.newaxis]
-    y_norm = y_sample / np.linalg.norm(y_sample, axis=1)[:, np.newaxis]
-
-    # Compute the dot product of normalized vectors
-    c_sim = np.sum(x_norm * y_norm, axis=1)
-    return c_sim
+    with np.errstate(over="ignore", under="ignore", invalid="ignore", divide="ignore"):
+        normalized = []
+        for rows in (x_sample, y_sample):
+            norms = np.linalg.norm(rows, axis=1)
+            unit = rows / norms[:, np.newaxis]
+            unsafe = ~np.isfinite(norms) | (norms < np.sqrt(np.finfo(norms.dtype).tiny))
+            if unsafe.any():
+                unit[unsafe] = _rescaled_unit_rows(rows[unsafe])
+            normalized.append(unit)
+        return np.sum(normalized[0] * normalized[1], axis=1)
 
 
 def pairwise_abs_cosine(x_sample: np.ndarray, y_sample: np.ndarray) -> np.ndarray:

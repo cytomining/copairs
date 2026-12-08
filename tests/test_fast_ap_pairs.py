@@ -176,13 +176,11 @@ def test_permutation_null_reproduces_numba_aps_of_near_ties(multi):
 
 
 @pytest.mark.parametrize("backend", AP_BACKENDS)
-def test_permutation_null_ranks_by_the_kernel_similarities(backend):
-    """Rows whose norms overflow float32 keep the kernels' similarities in the null.
-
-    NumPy computes their cosines in float32, where every norm overflows and
-    every similarity comes out 0; re-ranked by those, the null would
-    reproduce no AP and raise.
-    """
+def test_permutation_null_ranks_by_the_kernel_similarities(backend, monkeypatch):
+    """The accelerated permutation null uses the AP stage's kernel."""
+    # If the null switches to the generic function, equal similarities
+    # change the ranks and its check against observed AP raises.
+    monkeypatch.setattr(compute, "pairwise_cosine", lambda x, y: np.zeros(len(x)))
     rng = np.random.default_rng(2)
     feats = (
         rng.standard_normal((96, 8))

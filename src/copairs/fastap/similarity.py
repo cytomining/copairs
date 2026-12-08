@@ -4,9 +4,7 @@ Cosine-type metrics normalize each profile once and then take one dot
 product per pair, instead of gathering and normalizing both rows of every
 pair. Normalization and dot products run in float64 and results are returned
 as float32, like ``copairs.compute.get_similarity_fn``; results match it to
-float32 rounding, not bitwise. One exception: the generic functions compute in
-the input's precision, so float32 rows whose norms overflow float32 (entries
-around 1e19 and up) get similarity 0 or NaN there and their actual value here.
+float32 rounding, not bitwise.
 """
 
 from typing import Callable
@@ -14,6 +12,7 @@ from typing import Callable
 import numba
 import numpy as np
 
+from copairs.compute import _rescaled_unit_rows
 from copairs._numba_cache import launch
 from copairs.fastap.ranking import index_pairs
 
@@ -38,19 +37,28 @@ def _unit_rows(
     if dtype is None:
         dtype = np.float64 if feats.dtype == np.float64 else np.float32
     out = np.empty(feats.shape, dtype=dtype)
-    with np.errstate(divide="ignore", invalid="ignore"):
+    with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
         for start in range(0, len(feats), _ROW_BLOCK):
-            x = np.asarray(feats[start : start + _ROW_BLOCK], dtype=np.float64)
+            block = np.asarray(feats[start : start + _ROW_BLOCK], dtype=np.float64)
+            x = block
             if center:
                 x = x - x.mean(axis=1, keepdims=True)
             norms = np.linalg.norm(x, axis=1, keepdims=True)
-            if strict and not np.isfinite(norms).all():
-                raise ValueError("non-finite features; clean them first")
-            if strict and (norms == 0).any():
-                raise ValueError(
-                    "zero-norm feature vector; cosine similarity is undefined"
-                )
-            out[start : start + _ROW_BLOCK] = x / norms
+            rows = x / norms
+            unsafe = (~np.isfinite(norms) | (norms < np.sqrt(np.finfo(float).tiny)))[
+                :, 0
+            ]
+            if unsafe.any():
+                raw = block[unsafe]
+                if strict and not np.isfinite(raw).all():
+                    raise ValueError("non-finite features; clean them first")
+                stable = _rescaled_unit_rows(raw, center=center)
+                if strict and not np.isfinite(stable).all():
+                    raise ValueError(
+                        "zero-norm feature vector; cosine similarity is undefined"
+                    )
+                rows[unsafe] = stable
+            out[start : start + _ROW_BLOCK] = rows
     return out
 
 

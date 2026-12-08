@@ -31,8 +31,8 @@ to SQL for unsupported inputs. It then computes AP per label in one kernel.
 With the same input similarities, AP agrees with the NumPy backend to float64
 rounding and normalized AP agrees bit for bit. The similarity kernels compute
 in float64 and round their output to float32. Near ties can rank differently.
-Float32 feature rows whose norms would overflow in float32 retain their
-similarity in the kernel.
+For cosine and correlation, the NumPy and accelerated backends rescale finite
+feature rows when the ordinary norm calculation would overflow or underflow.
 
 The Numba AP stage attaches a function that recomputes pair similarities
 with the same kernels for [permutation mAP](map-nulls.md#permutation). It uses
