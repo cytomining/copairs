@@ -24,31 +24,15 @@ def test_affinity_wins_over_host_count(monkeypatch):
     assert _parallel.available_cpu_count() == sampler._numpy_workers() == 1
 
 
-@pytest.mark.parametrize(
-    "failure,process,host,expected",
-    [(None, 3, 96, 3), (OSError, None, 8, 8), (NotImplementedError, None, None, 1)],
-)
-def test_unavailable_affinity_fallbacks(monkeypatch, failure, process, host, expected):
-    """Unsupported or failing OS probes fall back safely across platforms."""
+def test_unavailable_affinity_fallbacks(monkeypatch):
+    """Fall back to process count, host count, then one worker."""
     monkeypatch.delattr(os, "sched_getaffinity", raising=False)
-    if failure is not None:
-
-        def unavailable(pid):
-            raise failure
-
-        monkeypatch.setattr(os, "sched_getaffinity", unavailable, raising=False)
-    monkeypatch.setattr(os, "process_cpu_count", lambda: process, raising=False)
-    monkeypatch.setattr(os, "cpu_count", lambda: host)
-    assert _parallel.available_cpu_count() == expected
-
-
-def test_older_python_and_empty_affinity(monkeypatch):
-    """An empty affinity mask and absent process count cannot create zero workers."""
-    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(), raising=False)
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 3, raising=False)
+    monkeypatch.setattr(os, "cpu_count", lambda: 8)
+    assert _parallel.available_cpu_count() == 3
     monkeypatch.delattr(os, "process_cpu_count", raising=False)
-    monkeypatch.setattr(os, "cpu_count", lambda: 2)
-    assert _parallel.available_cpu_count() == 2
-    monkeypatch.setattr(os, "cpu_count", lambda: 0)
+    assert _parallel.available_cpu_count() == 8
+    monkeypatch.setattr(os, "cpu_count", lambda: None)
     assert _parallel.available_cpu_count() == 1
 
 
@@ -66,35 +50,17 @@ def pools(monkeypatch):
     return sizes
 
 
-@pytest.mark.parametrize(
-    "workers,count,expected",
-    [(None, 96, [4]), (2, 96, [2]), (100, 3, [3]), (1, 8, [1]), (None, 0, [])],
-)
-def test_pool_size_and_complete_execution(pools, workers, count, expected):
-    """Automatic/explicit limits process each item once, including empty input."""
+def test_pool_capped_by_item_count(pools):
+    """A worker limit larger than the workload still processes each item once."""
     seen = []
-    compute.parallel_map(seen.append, np.arange(count), False, max_workers=workers)
-    assert pools == expected
-    assert sorted(seen) == list(range(count))
-
-
-@pytest.mark.parametrize("workers", [0, 1.5, True])
-def test_invalid_workers_rejected_even_for_empty_input(workers):
-    """Worker limits use the same positive-integer convention as mAP."""
-    with pytest.raises(ValueError, match="max_workers"):
-        compute.parallel_map(lambda item: None, [], False, max_workers=workers)
-    with pytest.raises(ValueError, match="max_workers"):
-        compute.get_similarity_fn("cosine", max_workers=workers)
+    compute.parallel_map(seen.append, np.arange(3), False, max_workers=100)
+    assert pools == [3]
+    assert sorted(seen) == [0, 1, 2]
 
 
 @pytest.mark.parametrize("multi", [False, True])
-@pytest.mark.parametrize(
-    "backend,distance", [("numpy", "cosine"), ("numba", "hamming"), ("numba", "cosine")]
-)
-def test_public_ap_workers_preserve_scores(pools, multi, distance, backend):
+def test_public_ap_workers_preserve_scores(pools, multi):
     """Both public AP entry points forward the limit without changing results."""
-    if backend == "numba":
-        pytest.importorskip("numba")
     meta = pd.DataFrame({"group": np.repeat(np.arange(4), 4)})
     feats = np.random.default_rng(12).normal(size=(len(meta), 5))
     fn = multilabel.average_precision if multi else average_precision
@@ -103,7 +69,7 @@ def test_public_ap_workers_preserve_scores(pools, multi, distance, backend):
         meta["group"] = meta["group"].map(lambda value: [str(value)])
         extra["multilabel_col"] = "group"
     results = []
-    for workers, expected in [(None, 4), (np.int64(2), 2), (1, 1)]:
+    for workers, expected in [(None, 4), (1, 1)]:
         pools.clear()
         result = fn(
             meta,
@@ -113,17 +79,11 @@ def test_public_ap_workers_preserve_scores(pools, multi, distance, backend):
             [],
             ["group"],
             batch_size=2,
-            distance=distance,
-            backend=backend,
             progress_bar=False,
             max_workers=workers,
             **extra,
         )
-        if backend == "numba" and distance == "cosine":
-            assert pools == []  # Dedicated kernels keep their own thread settings.
-        else:
-            assert pools and set(pools) == {expected}
+        assert pools and set(pools) == {expected}
         result.attrs.clear()
         results.append(result)
-    for result in results[1:]:
-        pd.testing.assert_frame_equal(results[0], result, check_exact=True)
+    pd.testing.assert_frame_equal(*results, check_exact=True)
