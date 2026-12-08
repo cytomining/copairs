@@ -18,6 +18,8 @@ from copairs.nulls.common import (
 )
 from copairs.nulls.backend import check_backend
 from copairs.map.hierarchical_fdr import (
+    _mark_significance,
+    check_fdr_threshold,
     check_group_columns,
     apply_fdr_correction,
     check_hierarchical_by,
@@ -652,6 +654,7 @@ def mean_average_precision_hierarchical(
     mean_average_precision : For standard BH FDR correction.
 
     """
+    check_fdr_threshold(threshold)
     if hierarchical_by is None:
         raise ValueError("hierarchical_by is required for hierarchical correction")
     sameby = check_group_columns(sameby, "sameby", ap_scores)
@@ -689,16 +692,3 @@ def mean_average_precision_hierarchical(
             map_scores, hierarchical_by, sameby, threshold=threshold
         )
     return _mark_significance(map_scores, threshold)
-
-
-def _mark_significance(map_scores, threshold):
-    """Keep significance unknown for untested rows instead of comparing NaN."""
-    for score, flag in (
-        ("p_value", "below_p"),
-        ("corrected_p_value", "below_corrected_p"),
-    ):
-        significant = map_scores[score] < threshold
-        if map_scores[score].isna().any():
-            significant = significant.astype("boolean").mask(map_scores[score].isna())
-        map_scores[flag] = significant
-    return map_scores

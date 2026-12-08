@@ -191,6 +191,51 @@ class TestHierarchicalFDR:
         if nonsig_mask.any():
             assert (result.loc[nonsig_mask, "corrected_p_value"] == 1.0).all()
 
+    def test_recompute_hierarchical_correction(self):
+        """Recompute at a new threshold from raw p-values and keep row labels."""
+        scores = pd.DataFrame(
+            {
+                "compound": ["A", "A", "B"],
+                "dose": [1, 2, 1],
+                "p_value": [0.01, 0.5, 0.9],
+                "below_p": [True, False, False],
+                "below_corrected_p": [False, False, False],
+            },
+            index=pd.Index([9, 3, 9], name="profile"),
+        )
+        grouping = (["compound"], ["compound", "dose"])
+        first = apply_hierarchical_fdr_correction(scores, *grouping, threshold=0.05)
+        redone = apply_hierarchical_fdr_correction(first, *grouping, threshold=0.1)
+        expected = apply_hierarchical_fdr_correction(scores, *grouping, threshold=0.1)
+
+        pd.testing.assert_index_equal(redone.index, scores.index)
+        pd.testing.assert_frame_equal(redone, expected)
+        assert redone["stage1_significant"].tolist() == [True, True, False]
+        assert redone["below_corrected_p"].tolist() == [True, False, False]
+        assert first["below_corrected_p"].tolist() == [False, False, False]
+
+    @pytest.mark.parametrize("threshold", [-0.01, 1.01, np.inf, np.nan, None])
+    def test_hierarchical_rejects_invalid_threshold(self, threshold):
+        """Reject a threshold outside the unit interval before correction."""
+        scores = pd.DataFrame({"compound": ["A"], "dose": [1], "p_value": [0.01]})
+        with pytest.raises(ValueError, match="threshold"):
+            apply_hierarchical_fdr_correction(
+                scores, ["compound"], ["compound", "dose"], threshold=threshold
+            )
+
+    def test_hierarchical_rejects_invalid_threshold_without_draws(self, monkeypatch):
+        """Apply the same threshold validation in scores-only mode."""
+        scores = pd.DataFrame({"compound": ["A"], "dose": [1]})
+        monkeypatch.setattr(
+            map_module,
+            "get_map_pvalue",
+            lambda **kw: pytest.fail("scores computed before threshold validation"),
+        )
+        with pytest.raises(ValueError, match="threshold"):
+            mean_average_precision_hierarchical(
+                scores, ["compound", "dose"], 0, np.nan, hierarchical_by=["compound"]
+            )
+
     @pytest.mark.parametrize("hierarchical", [False, True])
     @pytest.mark.parametrize(
         "invalidate",

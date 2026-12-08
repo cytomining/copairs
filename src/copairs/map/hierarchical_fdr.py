@@ -1,6 +1,7 @@
 """Hierarchical FDR correction for grouped hypothesis testing."""
 
 import logging
+from numbers import Real
 
 import numpy as np
 import pandas as pd
@@ -71,6 +72,27 @@ def check_hierarchical_by(hierarchical_by: list[str], sameby: list[str]) -> None
         )
 
 
+def check_fdr_threshold(threshold: float) -> None:
+    """Require a finite target in the closed unit interval."""
+    if not isinstance(threshold, Real) or not 0 <= threshold <= 1:
+        raise ValueError("threshold must be a finite number between 0 and 1.")
+
+
+def _mark_significance(map_scores, threshold, *, existing_only=False):
+    """Keep significance unknown for untested rows instead of comparing NaN."""
+    for score, flag in (
+        ("p_value", "below_p"),
+        ("corrected_p_value", "below_corrected_p"),
+    ):
+        if existing_only and flag not in map_scores:
+            continue
+        significant = map_scores[score] < threshold
+        if map_scores[score].isna().any():
+            significant = significant.astype("boolean").mask(map_scores[score].isna())
+        map_scores[flag] = significant
+    return map_scores
+
+
 def apply_hierarchical_fdr_correction(
     map_scores: pd.DataFrame,
     hierarchical_by: list[str],
@@ -94,7 +116,8 @@ def apply_hierarchical_fdr_correction(
         Metadata column(s) used for mAP calculation (e.g., ['compound', 'dose']).
     threshold : float
         Target FDR at the family level and target selective FDR at the leaf
-        level. A test passes when its adjusted value is below this threshold.
+        level, between 0 and 1 inclusive. A test passes when its adjusted
+        value is below this threshold.
 
     Returns
     -------
@@ -109,21 +132,25 @@ def apply_hierarchical_fdr_correction(
     Raises
     ------
     ValueError
-        If `hierarchical_by` is not a proper subset of `sameby`.
+        If `hierarchical_by` is not a proper subset of `sameby` or the
+        threshold is invalid.
 
     Notes
     -----
     See Bogomolov et al., ``Hypotheses on a tree``, Section 3.2
     (https://doi.org/10.1093/biomet/asaa086). Selective FDR averages the
     false discovery proportions within the selected families. Untested leaves
-    and families are excluded. Recompute the correction to change the threshold.
+    and families are excluded. Recompute at a new threshold by passing this
+    function's output back to it. Existing significance flags are refreshed.
     """
+    check_fdr_threshold(threshold)
     sameby = check_group_columns(sameby, "sameby", map_scores)
     hierarchical_by = check_group_columns(hierarchical_by, "hierarchical_by")
     check_hierarchical_by(hierarchical_by, sameby)
 
     logger.info("Applying hierarchical FDR correction...")
-    map_scores = map_scores.copy()
+    original_index = map_scores.index
+    map_scores = map_scores.reset_index(drop=True)
 
     family_stats = map_scores.groupby(hierarchical_by, observed=True)["p_value"].agg(
         ["min", "count"]
@@ -142,7 +169,8 @@ def apply_hierarchical_fdr_correction(
         }
     )
     stage1.loc[~tested_families, "stage1_significant"] = pd.NA
-    map_scores = map_scores.merge(stage1.reset_index(), on=hierarchical_by, how="left")
+    stage1_by_row = map_scores[hierarchical_by].join(stage1, on=hierarchical_by)
+    map_scores[stage1.columns] = stage1_by_row[stage1.columns]
 
     tested = map_scores["p_value"].notna() & map_scores["stage1_p_value"].notna()
     map_scores["corrected_p_value"] = np.where(tested, 1.0, np.nan)
@@ -161,7 +189,8 @@ def apply_hierarchical_fdr_correction(
         gate = family["stage1_corrected_p_value"].iloc[0]
         map_scores.loc[family.index, "corrected_p_value"] = np.clip(scaled, gate, 1.0)
 
-    return map_scores
+    map_scores.index = original_index
+    return _mark_significance(map_scores, threshold, existing_only=True)
 
 
 def apply_fdr_correction(
