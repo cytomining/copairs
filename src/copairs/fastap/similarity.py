@@ -12,7 +12,7 @@ from typing import Callable
 import numba
 import numpy as np
 
-from copairs._angular import center_rows, rescaled_unit_rows
+from copairs._angular import unit_rows, center_rows
 from copairs._numba_cache import launch
 from copairs.fastap.ranking import index_pairs
 
@@ -43,22 +43,9 @@ def _unit_rows(
             if not center or block.dtype.kind not in "iu":
                 block = block.astype(np.float64, copy=False)
             x = center_rows(block) if center and block.shape[1] else block
-            norms = np.linalg.norm(x, axis=1, keepdims=True)
-            rows = x / norms
-            unsafe = (~np.isfinite(norms) | (norms < np.sqrt(np.finfo(float).tiny)))[
-                :, 0
-            ]
-            if unsafe.any():
-                raw = block[unsafe]
-                if strict and not np.isfinite(raw).all():
-                    raise ValueError("non-finite features; clean them first")
-                stable = rescaled_unit_rows(raw, center=center)
-                if strict and (not stable.shape[1] or not np.isfinite(stable).all()):
-                    raise ValueError(
-                        "zero-norm feature vector; cosine similarity is undefined"
-                    )
-                rows[unsafe] = stable
-            out[start : start + _ROW_BLOCK] = rows
+            out[start : start + _ROW_BLOCK] = unit_rows(
+                x, block, center=center, strict=strict
+            )
     return out
 
 

@@ -32,3 +32,33 @@ def rescaled_unit_rows(samples: np.ndarray, *, center: bool = False) -> np.ndarr
     if center:
         rows = center_rows(rows)
     return rows / np.linalg.norm(rows, axis=1, keepdims=True)
+
+
+def unit_rows(
+    rows: np.ndarray,
+    source: np.ndarray | None = None,
+    *,
+    center: bool = False,
+    strict: bool = False,
+) -> np.ndarray:
+    """Scale each row to unit norm, in the dtype of its norm.
+
+    Rows whose norm is not finite or falls below the square root of the
+    dtype's smallest normal number are recomputed from ``source`` (default
+    ``rows``) with :func:`rescaled_unit_rows`, centered when ``center`` is set.
+    ``strict`` raises ValueError for such rows that hold non-finite values or
+    have zero norm, instead of returning NaN rows. Call under ``np.errstate``
+    that ignores the overflow, underflow and invalid divisions of the fast path.
+    """
+    norms = np.linalg.norm(rows, axis=1, keepdims=True)
+    unit = rows / norms
+    unsafe = (~np.isfinite(norms) | (norms < np.sqrt(np.finfo(norms.dtype).tiny)))[:, 0]
+    if unsafe.any():
+        raw = (rows if source is None else source)[unsafe]
+        if strict and not np.isfinite(raw).all():
+            raise ValueError("non-finite features; clean them first")
+        stable = rescaled_unit_rows(raw, center=center)
+        if strict and (not stable.shape[1] or not np.isfinite(stable).all()):
+            raise ValueError("zero-norm feature vector; cosine similarity is undefined")
+        unit[unsafe] = stable
+    return unit

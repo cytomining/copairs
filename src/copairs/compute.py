@@ -9,7 +9,7 @@ from scipy.spatial.distance import _METRICS_NAMES as SCIPY_METRICS_NAMES
 from scipy.spatial.distance import cdist
 
 from copairs import nulls
-from copairs._angular import center_rows, rescaled_unit_rows
+from copairs._angular import unit_rows, center_rows, rescaled_unit_rows
 from copairs._parallel import available_cpu_count
 from copairs.nulls.common import (
     resolve_seed,
@@ -190,15 +190,8 @@ def pairwise_cosine(x_sample: np.ndarray, y_sample: np.ndarray) -> np.ndarray:
         A 1D array of cosine similarity scores for each row pair in `x_sample` and `y_sample`.
     """
     with np.errstate(over="ignore", under="ignore", invalid="ignore", divide="ignore"):
-        normalized = []
-        for rows in (x_sample, y_sample):
-            norms = np.linalg.norm(rows, axis=1)
-            unit = rows / norms[:, np.newaxis]
-            unsafe = ~np.isfinite(norms) | (norms < np.sqrt(np.finfo(norms.dtype).tiny))
-            if unsafe.any():
-                unit[unsafe] = rescaled_unit_rows(rows[unsafe])
-            normalized.append(unit)
-        return np.sum(normalized[0] * normalized[1], axis=1)
+        x_unit, y_unit = unit_rows(x_sample), unit_rows(y_sample)
+        return np.sum(x_unit * y_unit, axis=1)
 
 
 def pairwise_abs_cosine(x_sample: np.ndarray, y_sample: np.ndarray) -> np.ndarray:
