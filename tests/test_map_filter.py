@@ -68,7 +68,19 @@ def test_queries_resolve_membership_and_right_hand_columns(expression):
 
 
 @pytest.mark.parametrize(
-    "expression", ["a != b", "b == a", "0 < a < b", "`a` >= `b`", "a in [1] and a == b"]
+    "expression",
+    [
+        "a != b",
+        "b == a",
+        "0 < a < b",
+        "`a` >= `b`",
+        "a in [1] and a == b",
+        "a in b",
+        "a not in b",
+        "a + b > 1",
+        "a > 1 + b",
+        "(a - b) == 0",
+    ],
 )
 def test_queries_comparing_two_columns_are_rejected(expression):
     """Only the first column would be checked for missing values, so refuse."""
@@ -77,6 +89,24 @@ def test_queries_comparing_two_columns_are_rejected(expression):
         prepare_pipeline_input(meta, np.eye(4), [expression], [], [], ["a"])
     with pytest.raises(ValueError, match="one column with constants"):
         evaluate_and_filter(meta, [expression])
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("a > 1 and b < 3", ["a", "b"]),
+        ("(a == 1) | (b == 2)", ["a", "b"]),
+        ("a in [1, 2]", ["a"]),
+        ("not (a == 1)", ["a"]),
+    ],
+)
+def test_queries_may_compare_different_columns_in_separate_clauses(
+    expression, expected
+):
+    """Boolean operators separate clauses; each clause names one column."""
+    meta = pd.DataFrame({"a": [1, 1, 2, 2], "b": [1.0, 2.0, 3.0, 2.0]})
+    _, columns = evaluate_and_filter(meta, [expression])
+    assert columns == expected
 
 
 def test_queries_may_name_another_column_in_a_string_constant():

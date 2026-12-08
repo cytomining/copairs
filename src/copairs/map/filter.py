@@ -188,27 +188,36 @@ _QUERY_TOKEN = re.compile(
     r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`[^`]+`|\w+|[=<>!]+|[^\s]"""
 )
 _COMPARISONS = {"==", "!=", "<", "<=", ">", ">="}
+_BOOLEAN_OPERATORS = {"and", "or", "&", "|"}
 
 
 def _query_columns(expression, df_columns):
-    tokens = _QUERY_TOKEN.findall(expression)
+    """Columns compared in ``expression``, one per comparison clause.
+
+    A clause is the text between boolean operators. Raise ValueError when a
+    clause with a comparison names more than one column (``a == b``,
+    ``a in b``, ``a + b > 1``): only one column would be checked for
+    missing values.
+    """
+    tokens = [t for t in _QUERY_TOKEN.findall(expression) if t not in "()"]
+    clauses = [[]]
+    for token in tokens:
+        if token in _BOOLEAN_OPERATORS:
+            clauses.append([])
+        else:
+            clauses[-1].append(token)
     names = []
-    for i in range(1, len(tokens) - 1):
-        operator = tokens[i]
-        if operator not in _COMPARISONS and operator != "in":
+    for clause in clauses:
+        if not any(t in _COMPARISONS or t == "in" for t in clause):
             continue
-        left = i - 1
-        if operator == "in" and i >= 2 and tokens[left] == "not":
-            left -= 1
-        operands = tokens[left : left + 1]
-        if operator in _COMPARISONS:
-            operands.append(tokens[i + 1])
-        found = [
-            operand.strip("`")
-            for operand in operands
-            if (operand.isidentifier() or operand.startswith("`"))
-            and operand.strip("`") in df_columns
-        ]
+        found = list(
+            dict.fromkeys(
+                t.strip("`")
+                for t in clause
+                if (t.isidentifier() or t.startswith("`"))
+                and t.strip("`") in df_columns
+            )
+        )
         if len(found) > 1:
             raise ValueError(
                 "A rule query may compare one column with constants, not "
