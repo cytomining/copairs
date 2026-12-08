@@ -115,8 +115,10 @@ def batch_processing(
 
         # Use multithreading to process the batches in parallel
         parallel_map(
-            par_func, np.arange(0, num_pairs, batch_size),
-            progress_bar=progress_bar, max_workers=max_workers,
+            par_func,
+            np.arange(0, num_pairs, batch_size),
+            progress_bar=progress_bar,
+            max_workers=max_workers,
         )
 
         return result
@@ -302,8 +304,10 @@ def _cdist_diag_sim(
 
 
 def get_similarity_fn(
-    distance: Union[str, Callable], progress_bar: bool = True,
-    *, max_workers: int | None = None,
+    distance: Union[str, Callable],
+    progress_bar: bool = True,
+    *,
+    max_workers: int | None = None,
 ) -> Callable:
     """Retrieve a similarity function based on a distance string identifier or custom callable.
 
@@ -351,7 +355,8 @@ def get_similarity_fn(
     """
     # Wrap the distance function for efficient batch processing
     return batch_processing(
-        pairwise_similarity_fn(distance), progress_bar=progress_bar,
+        pairwise_similarity_fn(distance),
+        progress_bar=progress_bar,
         max_workers=max_workers,
     )
 
