@@ -28,6 +28,8 @@ a group.
 metadata comparisons. A comparison requires a known value on both profiles.
 For `diffby: any`, one known difference is enough to satisfy the rule.
 This also applies when sampling pairs for replicate-correlation nulls.
+Multilabel `diffby` requires a present label list on each profile. An explicit
+empty list represents a known empty set.
 
 ## Average precision inputs
 
