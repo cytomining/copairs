@@ -787,9 +787,6 @@ def find_pairs_multilabel(
         large. Both backends find the same pairs, possibly in a different order.
         ``"cuda"`` uses Numba for matching.
 
-    Missing values in single-label columns never satisfy ``sameby`` and always
-    satisfy ``diffby``, as in :meth:`MatcherMultilabel.get_all_pairs`.
-
     Returns
     -------
     np.ndarray
@@ -801,6 +798,8 @@ def find_pairs_multilabel(
     Notes
     -----
     The function asserts that `multilabel_col` is present in either `sameby` or `diffby`.
+    Missing values in single-label columns never satisfy ``sameby`` and always
+    satisfy ``diffby``, as in :meth:`MatcherMultilabel.get_all_pairs`.
     """
     find = _multilabel_matcher(dframe, multilabel_col, kernels("ap_cpu", backend))
     return find(sameby, diffby)
