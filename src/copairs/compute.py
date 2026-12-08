@@ -1,6 +1,5 @@
 """Functions to compute distances and ranks using numpy operations."""
 
-import os
 import itertools
 from typing import Tuple, Union, Callable
 from multiprocessing.pool import ThreadPool
@@ -10,7 +9,8 @@ from scipy.spatial.distance import _METRICS_NAMES as SCIPY_METRICS_NAMES
 from scipy.spatial.distance import cdist
 
 from copairs import nulls
-from copairs.nulls.common import resolve_seed, check_null_size
+from copairs._parallel import available_cpu_count
+from copairs.nulls.common import resolve_seed, check_null_size, check_max_workers
 from copairs.nulls.backend import check_backend, resolve_backend
 
 
@@ -18,6 +18,8 @@ def parallel_map(
     par_func: Callable[[int], None],
     items: np.ndarray,
     progress_bar: bool = True,
+    *,
+    max_workers: int | None = None,
 ) -> None:
     """Execute a function in parallel over a list of items.
 
@@ -32,14 +34,20 @@ def parallel_map(
         (an item index or value).
     items : np.ndarray
         An array or list of items to process.
+    progress_bar : bool
+        Whether to display progress.
+    max_workers : int, optional
+        Maximum pool size. Defaults to CPUs available to this process, capped
+        by the number of items. Does not control native-library thread pools.
     """
+    max_workers = check_max_workers(max_workers)
     # Total number of items to process
     num_items = len(items)
     if num_items == 0:
         return
 
-    # Determine the number of threads to use, limited by CPU count
-    pool_size = min(num_items, os.cpu_count() or 1)
+    workers = available_cpu_count() if max_workers is None else max_workers
+    pool_size = min(num_items, workers)
 
     # Calculate chunk size for dividing work among threads
     chunksize = num_items // pool_size
@@ -61,6 +69,8 @@ def parallel_map(
 def batch_processing(
     pairwise_op: Callable[[np.ndarray, np.ndarray], np.ndarray],
     progress_bar: bool = True,
+    *,
+    max_workers: int | None = None,
 ):
     """
     Add batch processing support to pairwise operations.
@@ -74,6 +84,9 @@ def batch_processing(
     pairwise_op : Callable
         A function that computes pairwise operations (e.g., similarity or distance)
         between two arrays of features.
+    max_workers : int, optional
+        Maximum concurrent NumPy batches, defaulting to the usable CPU count.
+        Does not change native-library thread settings.
     progress_bar : bool
         Whether or not to show tqdm's progress bar.
 
@@ -83,6 +96,7 @@ def batch_processing(
         A wrapped function that processes pairwise operations in batches.
 
     """
+    max_workers = check_max_workers(max_workers)
 
     def batched_fn(feats: np.ndarray, pair_ix: np.ndarray, batch_size: int):
         # Total number of pairs to process
@@ -101,7 +115,8 @@ def batch_processing(
 
         # Use multithreading to process the batches in parallel
         parallel_map(
-            par_func, np.arange(0, num_pairs, batch_size), progress_bar=progress_bar
+            par_func, np.arange(0, num_pairs, batch_size),
+            progress_bar=progress_bar, max_workers=max_workers,
         )
 
         return result
@@ -287,7 +302,8 @@ def _cdist_diag_sim(
 
 
 def get_similarity_fn(
-    distance: Union[str, Callable], progress_bar: bool = True
+    distance: Union[str, Callable], progress_bar: bool = True,
+    *, max_workers: int | None = None,
 ) -> Callable:
     """Retrieve a similarity function based on a distance string identifier or custom callable.
 
@@ -312,6 +328,9 @@ def get_similarity_fn(
 
         If a callable is provided, it must accept the paramters associated with each
         callable function.
+    max_workers : int, optional
+        Maximum concurrent NumPy batches, defaulting to the usable CPU count.
+        Does not change native-library thread settings.
     progress_bar : bool
         Whether or not to show tqdm's progress bar.
 
@@ -331,7 +350,10 @@ def get_similarity_fn(
     >>> similarity_scores = distance_fn(x_sample, y_sample)
     """
     # Wrap the distance function for efficient batch processing
-    return batch_processing(pairwise_similarity_fn(distance), progress_bar=progress_bar)
+    return batch_processing(
+        pairwise_similarity_fn(distance), progress_bar=progress_bar,
+        max_workers=max_workers,
+    )
 
 
 def pairwise_similarity_fn(distance: Union[str, Callable]) -> Callable:

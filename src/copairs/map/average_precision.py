@@ -153,7 +153,9 @@ def release_kernel(similarity) -> None:
         similarity.release()
 
 
-def similarity_fns(fastap, backend, feats, distance, batch_size, progress_bar):
+def similarity_fns(
+    fastap, backend, feats, distance, batch_size, progress_bar, max_workers=None
+):
     """Return an AP stage's similarity function and the nulls' recompute of it.
 
     The function is ``fastap``'s kernel for ``distance`` where ``fastap``
@@ -161,7 +163,9 @@ def similarity_fns(fastap, backend, feats, distance, batch_size, progress_bar):
     :func:`copairs.compute.get_similarity_fn`'s; the recompute is the
     :class:`_FeatureSimilarity` that gives the same similarities.
     """
-    generic = compute.get_similarity_fn(distance, progress_bar=progress_bar)
+    generic = compute.get_similarity_fn(
+        distance, progress_bar=progress_bar, max_workers=max_workers
+    )
     fn = generic if fastap is None else fastap.similarity_fn(feats, distance, generic)
     kernel_backend = None if fn is generic else backend
     device_id = fastap.cp.cuda.Device().id if kernel_backend == "cuda" else None
@@ -269,6 +273,8 @@ def average_precision(
     progress_bar: bool = True,
     return_pairs: bool = False,
     backend: Literal["numpy", "numba", "cuda"] = "numpy",
+    *,
+    max_workers: int | None = None,
 ) -> pd.DataFrame:
     """Calculate average precision (AP) scores for pairs of profiles based on their similarity.
 
@@ -366,6 +372,13 @@ def average_precision(
         pairs as the APs did; each permutation null builds the kernel's own
         copy of ``feats`` (on the AP stage's device for ``"cuda"``) and drops
         it when it returns.
+    max_workers : int, optional
+        Maximum concurrent NumPy similarity batches, including fallbacks from
+        accelerated backends. Defaults to the process CPU affinity where
+        available, otherwise the process/host CPU count. Set explicitly for
+        CPU quotas without affinity restrictions or to reduce batch memory.
+        Does not limit Numba, BLAS, DuckDB, or CUDA threads. Pass a separate
+        ``max_workers`` to mAP functions to control their null-sampling pools.
 
     Returns
     -------
@@ -404,7 +417,7 @@ def average_precision(
     # Get the distance function for similarity calculations (e.g., cosine),
     # and the pairs' function that recomputes the same similarities
     similarity_fn, similarity = similarity_fns(
-        fastap, backend, feats, distance, batch_size, progress_bar
+        fastap, backend, feats, distance, batch_size, progress_bar, max_workers
     )
 
     # Reset metadata index for consistent indexing

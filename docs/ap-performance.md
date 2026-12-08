@@ -42,6 +42,34 @@ See [AP null sampling](ap-null-sampling.md) for acceleration of p-values.
 
 ## Thread settings
 
+NumPy similarity batches default to the CPUs in the process affinity mask,
+not all CPUs on the host. This respects `taskset` and SLURM/container cpuset
+restrictions. Where affinity is unavailable, copairs tries the process CPU
+count (Python 3.13+) and then the host count, falling back to one worker.
+The pool never creates more workers than there are batches.
+
+Use `max_workers` on both single-label and multilabel `average_precision` to
+limit simultaneous NumPy batches, including NumPy fallbacks from accelerated
+backends. This can reduce temporary feature-copy memory without changing
+scores. The option is a positive integer; `None` selects the automatic count.
+Existing mAP and AP p-value `max_workers` options control their own pools and
+must be passed separately.
+
+```python
+ap = copairs.map.average_precision(
+    meta, feats, ["compound"], [], [], ["compound"], max_workers=4
+)
+map_scores = copairs.map.mean_average_precision(
+    ap, ["compound"], null_size=10_000, threshold=0.05, max_workers=4
+)
+```
+
+Affinity does not detect CPU bandwidth quotas or SLURM allocations without
+CPU binding. In those environments, set `max_workers` to the allocation
+(for example, the value of `SLURM_CPUS_PER_TASK`). This option controls only
+copairs-managed NumPy pools, not Numba, BLAS/OpenMP, DuckDB, or CUDA threads,
+and is not a total-memory limit. Pair arrays and matching still need memory.
+
 In a container or a job with a CPU quota, set `NUMBA_NUM_THREADS` to the number
 of CPUs available to the process. With GNU OpenMP, a forked child cannot run
 Numba parallel kernels once the parent has initialized them. Use the `spawn`
