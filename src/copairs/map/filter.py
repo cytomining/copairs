@@ -3,13 +3,18 @@
 import re
 import itertools
 from typing import List, Tuple
+from collections.abc import Callable
 
 import numpy as np
 import pandas as pd
 
 
 def validate_pipeline_input(
-    meta: pd.DataFrame, feats: np.ndarray, columns: List[str]
+    meta: pd.DataFrame,
+    feats: np.ndarray,
+    columns: list[str],
+    *,
+    distance: str | Callable = "cosine",
 ) -> None:
     """Validate the metadata and features for consistency and completeness.
 
@@ -19,15 +24,18 @@ def validate_pipeline_input(
         The metadata DataFrame describing the profiles.
     feats : np.ndarray
         The feature matrix where rows correspond to profiles in the metadata.
-    columns : List[str]
+    columns : list[str]
         List of column names in the metadata to validate for null values.
+    distance : str or callable
+        Metric used to score pairs. Cosine requires nonzero rows and correlation
+        requires nonconstant rows.
 
     Raises
     ------
     ValueError:
         - If any of the specified metadata columns contain null values.
         - If the number of rows in the metadata and features are not equal.
-        - If the feature matrix contains null values.
+        - If the feature matrix has invalid shape or values for the metric.
     """
     # Check for null values in the specified metadata columns
     if meta[columns].isna().any(axis=None):
@@ -37,23 +45,54 @@ def validate_pipeline_input(
     if len(meta) != len(feats):
         raise ValueError("Metadata and features must have the same number of rows.")
 
-    # Check for null values in the feature matrix
-    if np.isnan(feats).any():
-        raise ValueError("features should not have null values.")
+    if feats.ndim != 2 or feats.shape[1] == 0:
+        raise ValueError("features must be a 2D matrix with at least one column.")
+    if not np.isfinite(feats).all():
+        if np.isnan(feats).any():
+            raise ValueError("features should not have null values.")
+        raise ValueError("features should not have infinite values.")
+    if isinstance(distance, str):
+        if distance in {"cosine", "abs_cosine"} and not feats.any(axis=1).all():
+            raise ValueError(f"{distance} is undefined for zero-norm feature rows.")
+        if distance == "correlation" and (feats.min(axis=1) == feats.max(axis=1)).any():
+            raise ValueError("correlation is undefined for constant feature rows.")
 
 
 def flatten_str_list(*args):
-    """Create a single list with all the params given."""
-    columns = set()
+    """Collect distinct specifications in their first occurrence order."""
+    columns = []
     for col in args:
         if isinstance(col, str):
-            columns.add(col)
+            columns.append(col)
         elif isinstance(col, dict):
-            columns.update(itertools.chain.from_iterable(col.values()))
+            columns.extend(itertools.chain.from_iterable(col.values()))
         else:
-            columns.update(col)
-    columns = list(columns)
-    return columns
+            columns.extend(col)
+    return list(dict.fromkeys(columns))
+
+
+def prepare_pipeline_input(meta: pd.DataFrame, feats: np.ndarray, *rules):
+    """Resolve pair rules and apply their combined row filter to both inputs."""
+    feats = np.asarray(feats)
+    if feats.ndim == 0:
+        raise ValueError("features must be a 2D matrix with at least one column.")
+    if len(meta) != len(feats):
+        raise ValueError("Metadata and features must have the same number of rows.")
+
+    queries, resolved = _resolve_columns(flatten_str_list(*rules), meta.columns)
+    columns = list(itertools.chain.from_iterable(resolved.values()))
+    resolved_rules = []
+    for rule in rules:
+        if isinstance(rule, str):
+            names = resolved[rule]
+            resolved_rules.append(names[0] if len(names) == 1 else names)
+        else:
+            resolved_rules.append([name for spec in rule for name in resolved[spec]])
+    if queries:
+        keep = _filter_positions(meta, queries)
+        meta = meta.iloc[keep]
+        feats = feats[keep]
+    return meta, feats, columns, resolved_rules
 
 
 def evaluate_and_filter(
@@ -113,35 +152,35 @@ def extract_filters(
         - If a metadata column or query expression is invalid (e.g., references a non-existent column).
         - If duplicate queries are found for the same metadata column.
     """
-    # Initialize lists to store parsed metadata column names and query expressions
-    parsed_cols = []
-    queries_to_eval = []
+    queries, resolved = _resolve_columns(columns, df_columns)
+    return queries, list(itertools.chain.from_iterable(resolved.values()))
 
-    # Iterate through each entry in the selected metadata columns
-    for col in columns:
-        if col in df_columns:
-            # If the entry is a valid metadata column name, add it to parsed_cols
-            parsed_cols.append(col)
-            continue
 
-        # Use regex to extract metadata column names from query expressions
-        column_names = re.findall(r"(\w+)\s*[=<>!]+", col)
+# Skip string literals. A comparison inside a value does not name a pair column.
+_QUERY_COLUMN = re.compile(
+    r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|(`[^`]+`|\w+)\s*[=<>!]+"""
+)
 
-        # Validate the extracted metadata column names against all available metadata columns
-        valid_column_names = [col for col in column_names if col in df_columns]
-        if not valid_column_names:
-            raise ValueError(f"Invalid query or metadata column name: {col}")
 
-        # Add valid query expressions and associated metadata columns
-        queries_to_eval.append(col)
-        parsed_cols.extend(valid_column_names)
-
-        # Check for duplicate metadata columns in the parsed list
-        if len(parsed_cols) != len(set(parsed_cols)):
-            raise ValueError(f"Duplicate queries for column: {col}")
-
-    # Return the queries to evaluate and the parsed metadata column names
-    return queries_to_eval, parsed_cols
+def _resolve_columns(columns, df_columns):
+    seen = set()
+    queries = []
+    resolved = {}
+    for spec in dict.fromkeys(columns):
+        if spec in df_columns:
+            names = [spec]
+        else:
+            found = (match.strip("`") for match in _QUERY_COLUMN.findall(spec) if match)
+            names = list(dict.fromkeys(name for name in found if name in df_columns))
+            if not names:
+                raise ValueError(f"Invalid query or metadata column name: {spec}")
+            queries.append(spec)
+        for name in names:
+            if name in seen:
+                raise ValueError(f"Duplicate queries for column: {name}")
+            seen.add(name)
+        resolved[spec] = names
+    return queries, resolved
 
 
 def apply_filters(df: pd.DataFrame, query_list: List[str]) -> pd.DataFrame:
@@ -170,25 +209,26 @@ def apply_filters(df: pd.DataFrame, query_list: List[str]) -> pd.DataFrame:
         - If the combined query results in an empty DataFrame.
         - If the combined query expression is invalid.
     """
-    # If no queries are provided, return the original DataFrame unchanged
     if not query_list:
         return df
+    return df.iloc[_filter_positions(df, query_list)]
 
-    # Combine the query expressions into a single string using logical AND (&)
+
+def _filter_positions(df: pd.DataFrame, query_list: list[str]) -> np.ndarray:
     combined_query = " & ".join(f"({query})" for query in query_list)
-
     try:
-        # Apply the combined query to filter the DataFrame
-        df_filtered = df.query(combined_query)
-
-        # Raise an error if the filtered DataFrame is empty
-        if df_filtered.empty:
-            raise ValueError(f"No data matched the query: {combined_query}")
-    except Exception as e:
-        # Handle any issues with the query expression and provide feedback
+        mask = df.eval(combined_query)
+    except (NameError, SyntaxError, TypeError, ValueError, NotImplementedError) as e:
         raise ValueError(
             f"Invalid combined query expression: {combined_query}. Error: {e}"
+        ) from e
+    if not isinstance(mask, pd.Series) or not pd.api.types.is_bool_dtype(mask.dtype):
+        raise ValueError(
+            f"Query must select rows with a boolean mask: {combined_query}"
         )
-
-    # Return the filtered DataFrame
-    return df_filtered
+    keep = np.flatnonzero(mask.to_numpy(dtype=bool, na_value=False))
+    if not len(keep):
+        raise ValueError(
+            f"Invalid combined query expression: {combined_query}. No data matched the query."
+        )
+    return keep

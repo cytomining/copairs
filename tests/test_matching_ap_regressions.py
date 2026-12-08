@@ -1,0 +1,202 @@
+"""Regressions for matching profiles through metadata and feature positions."""
+
+import sys
+import subprocess
+from textwrap import dedent
+
+import numpy as np
+import duckdb
+import pandas as pd
+import pytest
+
+from copairs.map import multilabel, average_precision, mean_average_precision
+from copairs.matching import find_pairs, find_pairs_multilabel
+from copairs.map.filter import extract_filters
+
+
+@pytest.mark.parametrize("multi", [False, True], ids=["single", "multilabel"])
+@pytest.mark.parametrize("backend", ["numpy", "numba"])
+def test_ap_uses_positions_with_conflicting_metadata_columns(
+    multi, backend, monkeypatch
+):
+    """AP and its attached pairs use profile positions with either backend."""
+    if backend == "numba":
+        fast_multi = pytest.importorskip("copairs.fastap.multilabel")
+        monkeypatch.setattr(fast_multi, "_MAX_INDEXED_LABEL_PAIRS", 0)
+
+    meta = pd.DataFrame(
+        {
+            "group": ["a", "a", "b", "b"],
+            "label": [["a"], ["a"], ["b"], ["b"]],
+            "index": [0, 2, 1, 3],
+            "index_1": [10, 20, 30, 40],
+            "ix": [11, 22, 33, 44],
+            "shared_items": [1, 2, 3, 4],
+            "matched_item": [1, 2, 3, 4],
+            "_c": [1, 2, 3, 4],
+            "average_precision": -1.0,
+        },
+        index=pd.Index([17, 42, 30, 51], name="profile_id"),
+    )
+    feats = np.repeat(np.eye(2), 2, axis=0)
+    ap = multilabel.average_precision if multi else average_precision
+    group = "label" if multi else "group"
+    kwargs = {"multilabel_col": group} if multi else {}
+    frame, pairs = ap(
+        meta, feats, [group], [], [], [group],
+        progress_bar=False, max_workers=1, return_pairs=True, backend=backend, **kwargs,
+    )  # fmt: skip
+    assert frame["average_precision"].tolist() == [1.0] * 4
+    assert frame.sort_index()["ix"].tolist() == [11, 22, 33, 44]
+    assert set(frame.columns) == set(meta.columns) | {
+        "normalized_average_precision",
+        "n_pos_pairs",
+        "n_total_pairs",
+    }
+    assert sorted(map(tuple, pairs["pos"])) == [(0, 1), (2, 3)]
+
+
+def test_matching_retains_direct_index_labels_and_distinct_column_names():
+    """Column names and numeric index labels retain their pandas meanings."""
+    meta = pd.DataFrame(
+        {
+            "Plate": [1, 1, 2],
+            "plate": [1, 2, 1],
+            "well id": [1, 2, 1],
+            "label-id": [["a"], ["a"], ["a"]],
+            "index": [0, 1, 2],
+        },
+        index=pd.Index([40, 20, 10], name="profile_id"),
+    )
+    np.testing.assert_array_equal(find_pairs(meta, ["Plate"], []), [[20, 40]])
+    np.testing.assert_array_equal(find_pairs(meta, ["plate"], []), [[10, 40]])
+    np.testing.assert_array_equal(find_pairs(meta, ["well id"], []), [[10, 40]])
+    pairs, keys, counts = find_pairs_multilabel(
+        meta, ["label-id", "plate", "well id"], [], "label-id"
+    )
+    np.testing.assert_array_equal(pairs, [[10, 40]])
+    np.testing.assert_array_equal(keys, ["a"])
+    np.testing.assert_array_equal(counts, [1])
+
+
+def test_matching_accepts_a_relation_on_its_own_connection():
+    """Queries involving a relation use the connection that owns the relation."""
+    with duckdb.connect(":memory:") as connection:
+        frame = pd.DataFrame({"index": [1, 3, 5], "label-id": [["a"], ["a"], ["b"]]})
+        relation = connection.from_df(frame)
+        np.testing.assert_array_equal(find_pairs(relation, ["label-id"], []), [[1, 3]])
+        pairs, keys, counts = find_pairs_multilabel(
+            relation, ["label-id"], [], "label-id"
+        )
+        np.testing.assert_array_equal(pairs, [[1, 3]])
+        np.testing.assert_array_equal(keys, ["a"])
+        np.testing.assert_array_equal(counts, [1])
+
+
+@pytest.mark.parametrize(
+    "index", [[1, 1], [-1, 1], [0, 2**32], [0, 0.5], [0, np.nan], ["0", "1"]]
+)
+@pytest.mark.parametrize("source", ["pandas", "duckdb"])
+def test_direct_matching_rejects_ambiguous_index_labels(index, source):
+    """Direct matchers reject row labels that they cannot represent as unique IDs."""
+    meta = pd.DataFrame({"label": [["a"], ["a"]]}, index=pd.Index(index, name="index"))
+    with duckdb.connect(":memory:") as connection:
+        frame = connection.from_df(meta.reset_index()) if source == "duckdb" else meta
+        with pytest.raises(ValueError, match="unique integers in the uint32 range"):
+            find_pairs(frame, ["label"], [])
+        with pytest.raises(ValueError, match="unique integers in the uint32 range"):
+            find_pairs_multilabel(frame, ["label"], [], "label")
+
+
+def test_direct_matching_accepts_uint32_index_boundaries():
+    """Keep numeric labels that are exactly representable as uint32."""
+    meta = pd.DataFrame({"label": [["a"], ["a"]]}, index=[2**32 - 1.0, 0.0])
+    pairs = find_pairs(meta, ["label"], [])
+    assert pairs.dtype == np.uint32
+    np.testing.assert_array_equal(pairs, [[0, 2**32 - 1]])
+
+
+def test_accelerated_matching_validates_index_labels():
+    """The accelerated path also rejects nonnumeric labels that compare equal to positions."""
+    pytest.importorskip("numba")
+    meta = pd.DataFrame({"label": [["a"], ["a"]]}, index=[False, True])
+    with pytest.raises(ValueError, match="unique integers in the uint32 range"):
+        find_pairs_multilabel(meta, ["label"], [], "label", backend="numba")
+
+
+@pytest.mark.parametrize("multi", [False, True], ids=["single", "multilabel"])
+def test_ap_queries_match_manual_filtering_and_permutation(multi):
+    """Metadata and features retain the same filtered positions through mAP."""
+    meta = pd.DataFrame(
+        {
+            "g": ["a", "drop", "a", "b", "drop", "b"],
+            "label": [[k] for k in ["a", "drop", "a", "b", "drop", "b"]],
+            "plate": [1, 0, 1, 1, 0, 1],
+        },
+        index=pd.Index([22, 22, 11, 11, 11, 2], name="profile_id"),
+    )
+    feats = np.eye(2)[[0, 1, 0, 1, 0, 1]]
+    group = "label" if multi else "g"
+    ap = multilabel.average_precision if multi else average_precision
+    kwargs = {"multilabel_col": group} if multi else {}
+    kwargs.update(progress_bar=False, max_workers=1, return_pairs=True)
+    actual, actual_pairs = ap(
+        meta, feats, [group], [], ["plate == 1"], [group], **kwargs
+    )
+    keep = [0, 2, 3, 5]
+    expected, expected_pairs = ap(
+        meta.iloc[keep], feats[keep], [group], [], ["plate"], [group], **kwargs
+    )
+    pd.testing.assert_frame_equal(actual, expected)
+    for key in ["pos", "neg"]:
+        np.testing.assert_array_equal(actual_pairs[key], expected_pairs[key])
+    ap_rows = dict(
+        null_size=32,
+        threshold=0.05,
+        seed=0,
+        null="permutation",
+        progress_bar=False,
+        max_workers=1,
+    )
+    actual_map = mean_average_precision(actual, [group], **ap_rows)
+    assert actual_map["p_value"].notna().all()
+    pd.testing.assert_frame_equal(
+        actual_map, mean_average_precision(expected, [group], **ap_rows)
+    )
+
+
+@pytest.mark.parametrize("columns", [["plate == 1", "plate"], ["plate", "plate == 1"]])
+def test_duplicate_query_columns_fail_independent_of_order(columns):
+    """A plain matching column and its query form are consistently rejected."""
+    with pytest.raises(ValueError, match="Duplicate queries for column: plate"):
+        extract_filters(columns, pd.Index(["plate"]))
+
+
+def test_concurrent_matching_uses_independent_connections():
+    """Match independent input frames concurrently with a bounded subprocess."""
+    script = dedent(
+        """
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        import pandas as pd
+        from copairs.matching import find_pairs, find_pairs_multilabel
+
+        ready = Barrier(2, timeout=4)
+
+        def run(groups, expected):
+            meta = pd.DataFrame({"g": groups, "label": [[k] for k in groups]})
+            for _ in range(3):
+                ready.wait()
+                one = find_pairs(meta, ["g"], [])
+                multi = find_pairs_multilabel(meta, ["label"], [], "label")[0]
+                assert sorted(map(tuple, one)) == sorted(map(tuple, multi)) == expected
+
+        with ThreadPoolExecutor(2) as executor:
+            first = executor.submit(run, [0, 0, 1, 1], [(0, 1), (2, 3)])
+            other = executor.submit(run, [0, 1, 0, 1], [(0, 2), (1, 3)])
+            first.result()
+            other.result()
+        """
+    )
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=15)

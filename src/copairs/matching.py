@@ -4,9 +4,9 @@ import re
 import logging
 import warnings
 import itertools
-from copy import copy
 from math import comb
 from typing import Set, Dict, Tuple, Union, Literal, Sequence
+from contextlib import contextmanager
 from collections import namedtuple
 
 import numpy as np
@@ -492,32 +492,130 @@ def find_pairs(
     """Find the indices pairs sharing values in `sameby` columns but not on `diffby` columns.
 
     If `rev`  is True sameby and diffby are swapped.
+    Pairs use the numeric DataFrame index or a relation's ``index`` column.
+    Index labels must be unique integers representable as ``uint32``.
     """
     sameby, diffby = _validate(sameby, diffby)
 
     if len(set(sameby).intersection(diffby)):
         raise ValueError("sameby and diffby must be disjoint lists")
 
-    df = dframe
-    if isinstance(df, pd.DataFrame):
-        df = dframe.reset_index()
-    with duckdb.connect(":memory:"):
-        # If rev is True, diffby and sameby are swapped
-        group_1, group_2 = [
-            [f"{('', 'NOT')[i - rev]} A.{x} = B.{x}" for x in y]
-            for i, y in enumerate((sameby, diffby))
-        ]
-        string = (
-            f"SELECT A.index,B.index"
-            " FROM df A"
-            " JOIN df B"
-            " ON A.index < B.index"  #  Ensures only one of (a,b)/(b,a) and no (a,a)
-            f" AND {' AND '.join((*group_1, *group_2))}"
-        )
-        index_d = duckdb.sql(string).fetchnumpy()
+    if rev:
+        sameby, diffby = diffby, sameby
+    with _matching_source(dframe, [*sameby, *diffby]) as (source, row, aliases):
+        candidates = _matching_candidates(source, row, aliases, sameby, diffby)
+        pairs = candidates.select(f"a.{row} AS row_1, b.{row} AS row_2")
+        return _fetch_pairs(pairs)
 
-        result = np.array((index_d["index"], index_d["index_1"]), dtype=np.uint32).T
-        return result
+
+def _quote_identifier(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+_PAIR_ID_MAX = np.iinfo(np.uint32).max
+_PAIR_ID_ERROR = (
+    "Pair matching requires unique integers in the uint32 range as index labels."
+)
+_PAIR_ID_SQL_TYPES = {
+    "tinyint",
+    "smallint",
+    "integer",
+    "bigint",
+    "hugeint",
+    "utinyint",
+    "usmallint",
+    "uinteger",
+    "ubigint",
+    "uhugeint",
+    "float",
+    "double",
+    "decimal",
+}
+
+
+def _dataframe_row_ids(index: pd.Index):
+    """Validate row IDs before any conversion to the pair output dtype."""
+    if index.empty:
+        return np.empty(0, dtype=np.uint32)
+    if isinstance(index, pd.RangeIndex):
+        if 0 <= index.min() <= index.max() <= _PAIR_ID_MAX:
+            return index
+        raise ValueError(_PAIR_ID_ERROR)
+
+    values = index.to_numpy()
+    if values.dtype.kind in "iuf":
+        valid = 0 <= values.min().item() <= values.max().item() <= _PAIR_ID_MAX
+        if valid and values.dtype.kind == "f":
+            valid = np.equal(values, np.trunc(values)).all()
+    elif values.dtype.kind == "O" and pd.api.types.infer_dtype(
+        values, skipna=False
+    ) in {
+        "integer",
+        "floating",
+        "mixed-integer-float",
+        "decimal",
+    }:
+        valid = all(
+            not pd.isna(value) and 0 <= value <= _PAIR_ID_MAX and value == int(value)
+            for value in values
+        )
+    else:
+        valid = False
+    if not valid or not index.is_unique:
+        raise ValueError(_PAIR_ID_ERROR)
+    return values.astype(np.uint32, copy=False)
+
+
+def _relation_row_id_column(source: duckdb.DuckDBPyRelation) -> str:
+    """Validate the relation's index in its owning connection."""
+    fields = [i for i, name in enumerate(source.columns) if name.lower() == "index"]
+    if len(fields) != 1:
+        raise ValueError("A DuckDB relation must have exactly one 'index' column.")
+    position = fields[0]
+    if source.types[position].id not in _PAIR_ID_SQL_TYPES:
+        raise ValueError(_PAIR_ID_ERROR)
+    row = _quote_identifier(source.columns[position])
+    count, unique = source.aggregate(
+        "count(*), count(DISTINCT CASE"
+        f" WHEN {row} = trunc({row}) THEN try_cast({row} AS UINTEGER) END)"
+    ).fetchone()
+    if count != unique:
+        raise ValueError(_PAIR_ID_ERROR)
+    return row
+
+
+@contextmanager
+def _matching_source(dframe, columns, multilabel_col=None):
+    """Expose only columns used by a match and keep its connection alive."""
+    if isinstance(dframe, duckdb.DuckDBPyRelation):
+        row = _relation_row_id_column(dframe)
+        yield dframe, row, {name: _quote_identifier(name) for name in columns}
+        return
+
+    # DuckDB compares identifiers case-insensitively, even when quoted. Use
+    # unique internal aliases to preserve exact pandas column names and row IDs.
+    row_ids = _dataframe_row_ids(dframe.index)
+    aliases = {name: f"col_{i}" for i, name in enumerate(dict.fromkeys(columns))}
+    frame = dframe[list(aliases)].copy(deep=False)
+    frame.columns = list(aliases.values())
+    if multilabel_col is not None:
+        name = aliases[multilabel_col]
+        frame[name] = _as_label_lists(frame[name])
+    frame["copairs_row_id"] = row_ids
+    with duckdb.connect(":memory:") as connection:
+        yield connection.from_df(frame), "copairs_row_id", aliases
+
+
+def _matching_candidates(source, row, aliases, sameby, diffby):
+    conditions = [f"a.{row} < b.{row}"]
+    conditions.extend(f"a.{aliases[name]} = b.{aliases[name]}" for name in sameby)
+    conditions.extend(f"a.{aliases[name]} <> b.{aliases[name]}" for name in diffby)
+    return source.set_alias("a").join(source.set_alias("b"), " AND ".join(conditions))
+
+
+def _fetch_pairs(relation):
+    values = relation.fetchnumpy()
+    return np.array((values["row_1"], values["row_2"]), dtype=np.uint32).T
 
 
 def _validate(sameby, diffby):
@@ -577,7 +675,8 @@ def find_pairs_multilabel(
     Returns
     -------
     np.ndarray
-        Array of pairs of indices with matching or non-matching values in the specified columns.
+        Array of pairs using the numeric DataFrame index or a relation's ``index`` column.
+        Index labels must be unique integers representable as ``uint32``.
         With ``multilabel_col`` in ``sameby``, also the labels and the number of
         pairs of each label, pairs grouped by label.
 
@@ -597,7 +696,12 @@ def _multilabel_matcher(dframe, multilabel_col: str, fastap=None):
     :func:`find_pairs_multilabel`), and uses SQL otherwise.
     """
     found = None
-    if fastap is not None and isinstance(dframe, pd.DataFrame):
+    if (
+        fastap is not None
+        and isinstance(dframe, pd.DataFrame)
+        and dframe.index.equals(pd.RangeIndex(len(dframe)))
+    ):
+        _dataframe_row_ids(dframe.index)
         labels = _as_label_lists(dframe[multilabel_col])
         dframe = dframe.assign(**{multilabel_col: labels})
         found = fastap.multilabel.multilabel_pairs(dframe, multilabel_col)
@@ -632,94 +736,35 @@ def _find_pairs_multilabel_sql(
     dframe, sameby, diffby, multilabel_col, *, candidate_first=False
 ):
     """:func:`find_pairs_multilabel` in DuckDB SQL."""
-    df = dframe.reset_index()
-    df[multilabel_col] = _as_label_lists(df[multilabel_col])
+    shared = multilabel_col in sameby
+    sameby = [name for name in sameby if name != multilabel_col]
+    if not shared:
+        diffby = [name for name in diffby if name != multilabel_col]
 
-    if multilabel_col in sameby:
-        sameby = copy(sameby)
-        sameby.remove(multilabel_col)
-        shared_item = ""
-    else:
-        diffby = copy(diffby)
-        diffby.remove(multilabel_col)
-        shared_item = "NOT"
-
-    with duckdb.connect(":memory:"):
-        source = "df A JOIN df B ON A.index < B.index"
-        if candidate_first and (sameby or diffby):
-            # The index may have exceeded its size bound. Evaluate label
-            # overlap only on pairs selected by the other metadata rules.
-            monolabel_result = find_pairs(df, sameby, diffby).T
-            source = (
-                "monolabel_result C JOIN df A ON A.index = C.column0"
-                " JOIN df B ON B.index = C.column1"
-            )
-        result = duckdb.sql(
-            "SELECT * "
-            " FROM (SELECT A.*, B.*,"
-            f"list_intersect(A.{multilabel_col},B.{multilabel_col}) AS shared_items"
-            f" FROM {source})"
-            f" WHERE {shared_item} len(shared_items) > 0"
+    columns = [*sameby, *diffby, multilabel_col]
+    with _matching_source(dframe, columns, multilabel_col) as (source, row, aliases):
+        # Join on the other metadata rules before expanding shared labels.
+        label = aliases[multilabel_col]
+        candidates = _matching_candidates(source, row, aliases, sameby, diffby)
+        overlap = candidates.select(
+            f"a.{row} AS row_1, b.{row} AS row_2, "
+            f"list_intersect(a.{label}, b.{label}) AS shared_items"
         )
-        if not candidate_first and (sameby or diffby):
-            monolabel_result = find_pairs(df, sameby, diffby).T
-            result = duckdb.sql(
-                f"SELECT *"
-                " FROM result A JOIN monolabel_result B"
-                " ON A.index = B.column0"
-                " AND A.index_1 = B.column1"
+        if not shared:
+            negatives = overlap.filter("len(shared_items) = 0").select("row_1, row_2")
+            return _fetch_pairs(
+                negatives.order("row_1, row_2") if candidate_first else negatives
             )
 
-        if shared_item == "":  # If multilabel_col is in sameby
-            counts_col = "_c"
-
-            # We assign a pair if any of the other items in the list is a pair too
-            unnested = duckdb.sql(
-                "SELECT *,UNNEST(shared_items) AS matched_item FROM result"
-            )
-            string = (
-                "SELECT * FROM unnested A"
-                " NATURAL JOIN (SELECT matched_item,COUNT(matched_item)"
-                f" AS {counts_col} FROM unnested GROUP BY matched_item) B"
-            )
-            results = duckdb.sql(string)
-
-            # Sort them to match the original implementation
-            order = (
-                "matched_item, index, index_1" if candidate_first else "matched_item"
-            )
-            results = duckdb.sql(f"SELECT * FROM results ORDER BY {order}")
-
-            # Sorted pairs of indices (we select to reduce memory footprint)
-            pairs = duckdb.sql("SELECT index,index_1 FROM results")
-            pairs_np = pairs.fetchnumpy()
-
-            # Keys are the items inside multilabel col
-            # Counts are the number of occurrences of each one
-            # It is important to sort again!
-            keys_counts = duckdb.sql(
-                f"SELECT distinct matched_item,{counts_col} FROM results ORDER BY matched_item"
-            )
-            keys_counts_np = keys_counts.fetchnumpy()
-
-            result = (
-                np.array(
-                    [pairs_np[f"index{k}"] for k in ("", "_1")], dtype=np.uint32
-                ).T,
-                *[keys_counts_np[k] for k in ("matched_item", counts_col)],
-            )
-        else:  # if multilabel_col is in diffby return only the index
-            ordered = (
-                duckdb.sql("SELECT * FROM result ORDER BY index, index_1")
-                if candidate_first
-                else result
-            )
-            index_d = ordered.fetchnumpy()
-            result = np.array(
-                [index_d[k] for k in ("index", "index_1")], dtype=np.uint32
-            ).T
-
-    return result
+        by_label = overlap.select("row_1, row_2, unnest(shared_items) AS matched_item")
+        order = "matched_item, row_1, row_2" if candidate_first else "matched_item"
+        pairs = _fetch_pairs(by_label.order(order).select("row_1, row_2"))
+        counts = (
+            by_label.aggregate("matched_item, count(*) AS n_pairs", "matched_item")
+            .order("matched_item")
+            .fetchnumpy()
+        )
+        return pairs, counts["matched_item"], counts["n_pairs"]
 
 
 def _as_label_lists(labels: pd.Series) -> pd.Series:
