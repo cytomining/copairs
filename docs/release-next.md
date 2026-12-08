@@ -17,6 +17,11 @@ own index level. Use `reset_index()` to bring those levels into the table.
 See [replicating](api/replicating.md) for the sampling width and precomputed
 null pair options.
 
+The second value they return is now the median number of distinct profiles in
+a group's pairs, which is `k` for a group of `k` replicates with all its pairs.
+It used to be the median number of distinct first endpoints, `k - 1` for such
+a group.
+
 ## Pair matching
 
 `find_pairs` and `find_pairs_multilabel` now treat a missing value in a

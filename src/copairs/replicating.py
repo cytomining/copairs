@@ -86,8 +86,10 @@ def corr_from_pairs(
     Returns
     -------
     tuple
-        Correlation statistics and the median number of profiles in a group.
-        Group keys use a MultiIndex when multiple ``sameby`` columns are supplied.
+        Correlation statistics, and the median over groups of the number of
+        distinct profiles in a group's pairs (``k`` for a group of ``k``
+        replicates with all its pairs). Group keys use a MultiIndex when
+        multiple ``sameby`` columns are supplied.
     """
     groups = {key: group for key, group in pairs.items() if len(group)}
     if not groups:
@@ -136,7 +138,9 @@ def corr_between_replicates(
     Returns
     -------
     tuple
-        (DataFrame with correlation statistics, median number of replicates).
+        (DataFrame with correlation statistics, median over groups of the
+        number of distinct profiles in a group's pairs). See
+        :func:`corr_from_pairs`.
     """
     matcher = Matcher(meta, sameby + diffby, seed=0)
     pairs = matcher.get_all_pairs(sameby, diffby, original_index=False)
