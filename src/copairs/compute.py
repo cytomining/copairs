@@ -9,7 +9,7 @@ from scipy.spatial.distance import _METRICS_NAMES as SCIPY_METRICS_NAMES
 from scipy.spatial.distance import cdist
 
 from copairs import nulls
-from copairs._angular import rescaled_unit_rows
+from copairs._angular import center_rows, rescaled_unit_rows
 from copairs._parallel import available_cpu_count
 from copairs.nulls.common import (
     resolve_seed,
@@ -147,9 +147,14 @@ def pairwise_corr(x_sample: np.ndarray, y_sample: np.ndarray) -> np.ndarray:
         A 1D array of Pearson correlation coefficients for each row pair in
         `x_sample` and `y_sample`.
     """
+    if x_sample.shape[1] == y_sample.shape[1] == 0:
+        dtype = np.result_type(x_sample, y_sample)
+        return np.full(
+            len(x_sample), np.nan, dtype=dtype if dtype.kind in "fc" else float
+        )
     with np.errstate(over="ignore", under="ignore", invalid="ignore", divide="ignore"):
-        x_center = x_sample - x_sample.mean(axis=1, keepdims=True)
-        y_center = y_sample - y_sample.mean(axis=1, keepdims=True)
+        x_center = center_rows(x_sample)
+        y_center = center_rows(y_sample)
         numer = (x_center * y_center).sum(axis=1)
         x_sq = (x_center**2).sum(axis=1)
         y_sq = (y_center**2).sum(axis=1)

@@ -12,7 +12,7 @@ from typing import Callable
 import numba
 import numpy as np
 
-from copairs._angular import rescaled_unit_rows
+from copairs._angular import center_rows, rescaled_unit_rows
 from copairs._numba_cache import launch
 from copairs.fastap.ranking import index_pairs
 
@@ -39,10 +39,10 @@ def _unit_rows(
     out = np.empty(feats.shape, dtype=dtype)
     with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
         for start in range(0, len(feats), _ROW_BLOCK):
-            block = np.asarray(feats[start : start + _ROW_BLOCK], dtype=np.float64)
-            x = block
-            if center:
-                x = x - x.mean(axis=1, keepdims=True)
+            block = feats[start : start + _ROW_BLOCK]
+            if not center or block.dtype.kind not in "iu":
+                block = block.astype(np.float64, copy=False)
+            x = center_rows(block) if center and block.shape[1] else block
             norms = np.linalg.norm(x, axis=1, keepdims=True)
             rows = x / norms
             unsafe = (~np.isfinite(norms) | (norms < np.sqrt(np.finfo(float).tiny)))[
@@ -53,7 +53,7 @@ def _unit_rows(
                 if strict and not np.isfinite(raw).all():
                     raise ValueError("non-finite features; clean them first")
                 stable = rescaled_unit_rows(raw, center=center)
-                if strict and not np.isfinite(stable).all():
+                if strict and (not stable.shape[1] or not np.isfinite(stable).all()):
                     raise ValueError(
                         "zero-norm feature vector; cosine similarity is undefined"
                     )
@@ -185,11 +185,12 @@ def kernel_rows(feats: np.ndarray, metric) -> tuple[np.ndarray, int] | None:
         exact_limit = 2**53
         if int(feats.max()) > exact_limit or int(feats.min()) < -exact_limit:
             return None
-    if feats.dtype not in (np.float32, np.float64):
+    if metric != "correlation" and feats.dtype not in (np.float32, np.float64):
         feats = feats.astype(np.float64)
     if metric in MINKOWSKI_METRICS:
         return np.ascontiguousarray(feats), MINKOWSKI_METRICS.index(metric)
-    return np.ascontiguousarray(_unit_rows(feats, metric == "correlation")), -1
+    dtype = np.float32 if feats.dtype == np.float32 else np.float64
+    return np.ascontiguousarray(_unit_rows(feats, metric == "correlation", dtype)), -1
 
 
 def PairSimilarity(feats: np.ndarray, metric: str) -> Callable:
