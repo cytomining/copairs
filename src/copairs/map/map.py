@@ -574,8 +574,8 @@ def mean_average_precision_hierarchical(
     """Calculate the Mean Average Precision (mAP) score with hierarchical FDR correction.
 
     This function computes the Mean Average Precision (mAP) score by grouping profiles
-    based on the specified criteria (`sameby`). It applies hierarchical FDR correction
-    appropriate for grouped hypothesis testing, such as dose-response data.
+    based on the specified criteria (`sameby`). It applies two-level TreeBH for
+    grouped hypotheses, such as doses belonging to a compound.
 
     Per-call resource controls (``max_reference_profiles``, ``pool_memory_budget``,
     ``key_table_memory_budget``), pair dictionaries and supported layouts follow
@@ -593,23 +593,15 @@ def mean_average_precision_hierarchical(
     null_size : int
         Number of samples in the null distribution for significance testing.
     threshold : float
-        p-value threshold for identifying significant MaP scores.
+        Target family FDR and selective within-family FDR. Both stages use
+        this threshold.
     seed : int or None, default 0
         Reproducible seed; None requests fresh randomness once per run.
     hierarchical_by : list
-        Metadata column(s) for hierarchical FDR correction. Enables two-stage testing:
-
-        - Stage 1: Use minimum p-value within each group defined by `hierarchical_by`,
-          then apply BH correction at the group level. A group passes if any member
-          is significant.
-        - Stage 2: For groups that pass Stage 1, apply BH correction to the
-          individual tests within each group.
-
-        This is designed for dose-response data where only high doses are expected
-        to be active. The `hierarchical_by` columns must be a proper subset of `sameby`.
-        For example, with `sameby=['compound', 'dose']` and `hierarchical_by=['compound']`,
-        mAP is calculated per compound×dose, but FDR correction accounts for the
-        grouped structure.
+        Metadata columns defining each family. They must be a proper subset
+        of `sameby`. With `sameby=['compound', 'dose']` and
+        `hierarchical_by=['compound']`, the family test is for any active dose,
+        and the leaf tests are for individual doses in the selected compounds.
     progress_bar : bool
         Whether or not to show tqdm's progress bar.
     max_workers : int
@@ -636,11 +628,11 @@ def mean_average_precision_hierarchical(
         - `mean_average_precision`: Mean AP score for each group.
         - `mean_normalized_average_precision`: Mean normalized AP score (scale-independent).
         - `p_value`: p-value comparing mAP to the null distribution.
-        - `corrected_p_value`: Adjusted p-value after multiple testing correction.
+        - `corrected_p_value`: Leaf adjusted value at the supplied `threshold`.
         - `below_p`: Boolean indicating if the p-value is below the threshold.
         - `below_corrected_p`: Boolean indicating if the corrected p-value is below the threshold.
-        - `stage1_p_value`: Group-level p-value from Stage 1 (minimum p-value).
-        - `stage1_corrected_p_value`: BH-corrected Stage 1 p-value.
+        - `stage1_p_value`: Bonferroni p-value for the family intersection null.
+        - `stage1_corrected_p_value`: BY-adjusted Stage 1 p-value.
         - `stage1_significant`: Whether the group passed Stage 1.
 
     Raises
@@ -648,6 +640,12 @@ def mean_average_precision_hierarchical(
     UnpairedException
         If no row has a non-NaN AP, positive pairs and a value in every
         `sameby` column, e.g. an empty table.
+
+    Notes
+    -----
+    See :func:`copairs.map.hierarchical_fdr.apply_hierarchical_fdr_correction`
+    for the TreeBH procedure and its error rates. Recompute the correction
+    to change the threshold.
 
     See Also
     --------
@@ -688,7 +686,7 @@ def mean_average_precision_hierarchical(
         )
     else:
         map_scores = apply_hierarchical_fdr_correction(
-            map_scores, hierarchical_by, sameby
+            map_scores, hierarchical_by, sameby, threshold=threshold
         )
     return _mark_significance(map_scores, threshold)
 

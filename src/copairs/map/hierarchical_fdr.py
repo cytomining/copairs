@@ -1,10 +1,10 @@
 """Hierarchical FDR correction for grouped hypothesis testing."""
 
 import logging
-from typing import List
 
 import numpy as np
 import pandas as pd
+from scipy.special import digamma
 from statsmodels.stats.multitest import multipletests
 
 logger = logging.getLogger("copairs")
@@ -73,19 +73,16 @@ def check_hierarchical_by(hierarchical_by: list[str], sameby: list[str]) -> None
 
 def apply_hierarchical_fdr_correction(
     map_scores: pd.DataFrame,
-    hierarchical_by: List[str],
-    sameby: List[str],
+    hierarchical_by: list[str],
+    sameby: list[str],
+    *,
+    threshold: float = 0.05,
 ) -> pd.DataFrame:
-    """Apply hierarchical FDR correction for grouped hypotheses.
+    """Apply two-level TreeBH for arbitrarily dependent valid p-values.
 
-    Implements a two-stage testing procedure appropriate for dose-response data
-    where only high doses are expected to be active:
-
-    - Stage 1: Use minimum p-value within each group defined by `hierarchical_by`,
-      then apply BH correction at the group level. A group passes if any member
-      is significant.
-    - Stage 2: For groups that pass Stage 1, apply BH correction to the
-      individual tests within each group.
+    Stage 1 uses a Bonferroni family p-value and selects families with the
+    Benjamini–Yekutieli procedure. Stage 2 applies BH within the selected
+    families using the selection and dependence adjustment in TreeBH.
 
     Parameters
     ----------
@@ -95,14 +92,18 @@ def apply_hierarchical_fdr_correction(
         Metadata column(s) defining the group structure (e.g., ['compound']).
     sameby : list
         Metadata column(s) used for mAP calculation (e.g., ['compound', 'dose']).
+    threshold : float
+        Target FDR at the family level and target selective FDR at the leaf
+        level. A test passes when its adjusted value is below this threshold.
 
     Returns
     -------
     pd.DataFrame
         Input DataFrame with additional columns:
-        - `corrected_p_value`: BH-corrected p-value (1.0 for groups that didn't pass Stage 1).
-        - `stage1_p_value`: Group-level p-value from Stage 1 (minimum p-value).
-        - `stage1_corrected_p_value`: BH-corrected Stage 1 p-value.
+        - `corrected_p_value`: Leaf adjusted value for the supplied threshold
+          (1.0 for tested leaves in groups that didn't pass Stage 1).
+        - `stage1_p_value`: Bonferroni p-value for the family intersection null.
+        - `stage1_corrected_p_value`: BY-adjusted Stage 1 p-value.
         - `stage1_significant`: Whether the group passed Stage 1.
 
     Raises
@@ -112,11 +113,10 @@ def apply_hierarchical_fdr_correction(
 
     Notes
     -----
-    This method uses minimum p-value (rather than Simes) for Stage 1 aggregation.
-    Min-p is appropriate for dose-response data where only high doses are expected
-    to be active. Simes would penalize compounds for having inactive low doses,
-    which is the expected biological behavior.
-
+    See Bogomolov et al., ``Hypotheses on a tree``, Section 3.2
+    (https://doi.org/10.1093/biomet/asaa086). Selective FDR averages the
+    false discovery proportions within the selected families. Untested leaves
+    and families are excluded. Recompute the correction to change the threshold.
     """
     sameby = check_group_columns(sameby, "sameby", map_scores)
     hierarchical_by = check_group_columns(hierarchical_by, "hierarchical_by")
@@ -125,47 +125,41 @@ def apply_hierarchical_fdr_correction(
     logger.info("Applying hierarchical FDR correction...")
     map_scores = map_scores.copy()
 
-    # Stage 1: Aggregate p-values to group level using minimum p-value
-    # Min-p is appropriate for dose-response where only high doses are expected to be active
-    stage1_pvals = map_scores.groupby(hierarchical_by, observed=True).agg(
-        {"p_value": "min"}
+    family_stats = map_scores.groupby(hierarchical_by, observed=True)["p_value"].agg(
+        ["min", "count"]
     )
-    stage1_pvals.columns = ["stage1_p_value"]
-
-    # Apply BH correction at the group level
-    reject_stage1, stage1_corrected, _, _ = _multipletests(
-        stage1_pvals["stage1_p_value"], method="fdr_bh"
+    family_p = (family_stats["min"] * family_stats["count"]).clip(upper=1.0)
+    _, family_adjusted, _, _ = _multipletests(
+        family_p.to_numpy(dtype=float, na_value=np.nan), method="fdr_by"
     )
-    stage1_pvals["stage1_corrected_p_value"] = stage1_corrected
-    stage1_pvals["stage1_significant"] = reject_stage1
-
-    # Merge Stage 1 results back to map_scores
-    map_scores = map_scores.merge(
-        stage1_pvals.reset_index(), on=hierarchical_by, how="left"
+    tested_families = family_p.notna()
+    selected_families = family_adjusted < threshold
+    stage1 = pd.DataFrame(
+        {
+            "stage1_p_value": family_p,
+            "stage1_corrected_p_value": family_adjusted,
+            "stage1_significant": pd.array(selected_families, dtype="boolean"),
+        }
     )
+    stage1.loc[~tested_families, "stage1_significant"] = pd.NA
+    map_scores = map_scores.merge(stage1.reset_index(), on=hierarchical_by, how="left")
 
-    # Stage 2: For groups that passed Stage 1, apply BH within each group
-    # For groups that didn't pass, set corrected_p_value to 1.0
-    map_scores["corrected_p_value"] = np.where(
-        map_scores["p_value"].notna(), 1.0, np.nan
-    )
+    tested = map_scores["p_value"].notna() & map_scores["stage1_p_value"].notna()
+    map_scores["corrected_p_value"] = np.where(tested, 1.0, np.nan)
+    selected = map_scores.loc[map_scores["stage1_significant"].fillna(False)]
+    n_families = int(tested_families.sum())
+    n_selected = int(selected_families.sum())
 
-    for group_key, group_df in map_scores.groupby(hierarchical_by, observed=True):
-        passed = group_df["stage1_significant"].iloc[0]
-        if pd.isna(passed) or not passed:
-            # Group didn't pass Stage 1, skip
-            continue
-
-        group_indices = group_df.index
-        group_pvals = group_df["p_value"].values
-
-        if len(group_pvals) == 1:
-            # Single test in group, no additional correction needed
-            map_scores.loc[group_indices, "corrected_p_value"] = group_pvals[0]
-        else:
-            # Apply BH correction within the group
-            _, group_corrected, _, _ = _multipletests(group_pvals, method="fdr_bh")
-            map_scores.loc[group_indices, "corrected_p_value"] = group_corrected
+    for _, family in selected.groupby(hierarchical_by, observed=True):
+        leaf_p = family["p_value"].to_numpy(dtype=float, na_value=np.nan)
+        _, leaf_adjusted, _, _ = _multipletests(leaf_p)
+        n_leaves = int(np.count_nonzero(~np.isnan(leaf_p)))
+        # H(m*k) is the harmonic number for m tested families and k tested
+        # leaves in this family. Digamma computes it without a table of size m*k.
+        harmonic = digamma(n_families * n_leaves + 1) + np.euler_gamma
+        scaled = leaf_adjusted * (n_families / n_selected) * harmonic
+        gate = family["stage1_corrected_p_value"].iloc[0]
+        map_scores.loc[family.index, "corrected_p_value"] = np.clip(scaled, gate, 1.0)
 
     return map_scores
 

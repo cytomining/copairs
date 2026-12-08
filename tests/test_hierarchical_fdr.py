@@ -1,11 +1,4 @@
-"""Tests for hierarchical FDR correction.
-
-TODO: Once API is finalized, improve tests:
-- Use deterministic fixture with known expected p-values
-- Verify stage 1 filtering actually excludes groups
-- Verify stage 2 BH applied only within passing groups
-- Compare against hand-calculated reference results
-"""
+"""Tests for hierarchical FDR correction."""
 
 import numpy as np
 import pandas as pd
@@ -141,47 +134,44 @@ class TestHierarchicalFDR:
                 progress_bar=False,
             )
 
-    def test_hierarchical_fewer_corrections(self, sample_ap_scores):
-        """Hierarchical FDR should be less stringent than flat BH."""
-        # Standard BH correction
-        result_flat = mean_average_precision(
-            sample_ap_scores,
-            sameby=["compound", "dose"],
-            null_size=1000,
-            threshold=0.05,
-            seed=42,
-            progress_bar=False,
-            null="copied",
+    @pytest.mark.parametrize(
+        "threshold, stage1_significant, significant",
+        [(0.01, False, False), (0.07, True, False), (0.10, True, True)],
+    )
+    def test_hierarchical_threshold_and_selection(
+        self, monkeypatch, threshold, stage1_significant, significant
+    ):
+        """Check family and selective leaf correction against a two-family tree."""
+        tests = pd.DataFrame(
+            {
+                "compound": ["A", "A", "A", "B", "C"],
+                "dose": [1, 2, 3, 1, 1],
+                "p_value": [0.01, 0.5, np.nan, 0.9, np.nan],
+            }
         )
-
-        # Hierarchical correction
-        result_hier = mean_average_precision_hierarchical(
-            sample_ap_scores,
+        monkeypatch.setattr(map_module, "get_map_pvalue", lambda **kw: tests)
+        result = mean_average_precision_hierarchical(
+            tests,
             sameby=["compound", "dose"],
             hierarchical_by=["compound"],
             null_size=1000,
-            threshold=0.05,
-            seed=42,
+            threshold=threshold,
             progress_bar=False,
-            null="copied",
         )
 
-        # For truly significant compounds, hierarchical should find at least
-        # as many significant results (often more due to less correction)
-        n_sig_flat = result_flat["below_corrected_p"].sum()
-        n_sig_hier = result_hier["below_corrected_p"].sum()
-
-        # Hierarchical should generally find more or equal significant results
-        # (less over-correction for related hypotheses)
-        # Note: This is a probabilistic test, but with our setup it should hold
-        # Lower bound: hierarchical shouldn't be much worse than flat
-        assert n_sig_hier >= n_sig_flat * 0.8, (
-            f"Hierarchical found too few: {n_sig_hier} vs flat {n_sig_flat}"
-        )
-        # Upper bound: sanity check that hierarchical isn't wildly broken
-        assert n_sig_hier <= len(result_hier), (
-            f"Hierarchical found more than total tests: {n_sig_hier}"
-        )
+        # Two tested leaves in A and two tested families. The group p-value
+        # is 2 * .01; BY scales by 2 * H(2). One family is selected, so the
+        # first leaf's within-family BH value of .02 scales by 2 * H(4).
+        first = result.iloc[0]
+        assert first["stage1_p_value"] == pytest.approx(0.02)
+        assert first["stage1_corrected_p_value"] == pytest.approx(0.06)
+        assert first["stage1_significant"] == stage1_significant
+        expected = 1 / 12 if stage1_significant else 1
+        assert first["corrected_p_value"] == pytest.approx(expected)
+        assert first["below_corrected_p"] == significant
+        assert result.loc[3, "corrected_p_value"] == 1
+        assert result.loc[[2, 4], "corrected_p_value"].isna().all()
+        assert pd.isna(result.loc[4, "stage1_significant"])
 
     def test_hierarchical_nonsig_groups_get_pval_1(self, sample_ap_scores):
         """Groups that don't pass Stage 1 should have corrected_p_value = 1.0."""
