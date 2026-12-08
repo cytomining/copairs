@@ -8,6 +8,9 @@ from collections.abc import Callable
 import numpy as np
 import pandas as pd
 
+# Elements per slice of the finiteness check; its boolean temporary stays near 1 MB.
+_FINITE_BLOCK = 1 << 20
+
 
 def validate_pipeline_input(
     meta: pd.DataFrame,
@@ -46,7 +49,7 @@ def validate_pipeline_input(
         raise ValueError("features must be a 2D matrix with at least one column.")
     if len(meta) != len(feats):
         raise ValueError("Metadata and features must have the same number of rows.")
-    if not np.isfinite(feats).all():
+    if feats.dtype.kind not in "biu" and not _all_finite(feats):
         if np.isnan(feats).any():
             raise ValueError("features should not have null values.")
         raise ValueError("features should not have infinite values.")
@@ -55,6 +58,15 @@ def validate_pipeline_input(
             raise ValueError(f"{distance} is undefined for zero-norm feature rows.")
         if distance == "correlation" and (feats.min(axis=1) == feats.max(axis=1)).any():
             raise ValueError("correlation is undefined for constant feature rows.")
+
+
+def _all_finite(feats: np.ndarray) -> bool:
+    """``np.isfinite(feats).all()`` without an n x d boolean temporary."""
+    rows = max(1, _FINITE_BLOCK // feats.shape[1])
+    return all(
+        np.isfinite(feats[start : start + rows]).all()
+        for start in range(0, max(len(feats), 1), rows)
+    )
 
 
 def flatten_str_list(*args):

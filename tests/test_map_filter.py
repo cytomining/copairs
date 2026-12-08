@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import copairs.map.filter as map_filter
 from tests.helpers import simulate_random_dframe
 from copairs.map.filter import (
     evaluate_and_filter,
@@ -93,3 +94,21 @@ def test_prepare_pipeline_input_filters_and_validates_the_selected_rows():
     with pytest.raises(ValueError, match="zero-norm"):
         prepare_pipeline_input(meta, feats, ["g", "p > 0"])
     prepare_pipeline_input(meta, feats, ["g", "p > 0"], distance="euclidean")
+
+
+def test_validate_pipeline_input_reports_non_finite_features_in_any_block(monkeypatch):
+    """Check features block by block; a NaN anywhere still wins over an infinity."""
+    monkeypatch.setattr(map_filter, "_FINITE_BLOCK", 4)  # two rows per block
+    meta = pd.DataFrame({"g": list("abcdef")})
+    feats = np.arange(1.0, 13.0).reshape(6, 2)
+    validate_pipeline_input(meta, feats, ["g"])
+
+    nan_after_inf = feats.copy()
+    nan_after_inf[0, 0], nan_after_inf[5, 1] = np.inf, np.nan
+    with pytest.raises(ValueError, match="null values"):
+        validate_pipeline_input(meta, nan_after_inf, ["g"])
+    only_inf = feats.copy()
+    only_inf[5, 0] = -np.inf
+    with pytest.raises(ValueError, match="infinite values"):
+        validate_pipeline_input(meta, only_inf, ["g"])
+    validate_pipeline_input(meta, feats.astype(int), ["g"])
