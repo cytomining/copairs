@@ -16,3 +16,12 @@ calls can change. Recompute the correction when you change the threshold.
 own index level. Use `reset_index()` to bring those levels into the table.
 See [replicating](api/replicating.md) for the sampling width and precomputed
 null pair options.
+
+## Pair matching
+
+`find_pairs` and `find_pairs_multilabel` now treat a missing value in a
+`diffby` column as different from every value, including another missing
+value, as `Matcher` does. They used to drop every pair with a missing value
+in a `diffby` column. A missing value still never satisfies `sameby`. The
+average-precision functions reject missing values in rule columns, so only
+direct calls to the matching functions are affected.

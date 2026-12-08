@@ -597,6 +597,8 @@ def find_pairs(
     If `rev`  is True sameby and diffby are swapped.
     Pairs use the numeric DataFrame index or a relation's ``index`` column.
     Index labels must be unique integers representable as ``uint32``.
+    Missing values never satisfy ``sameby`` and always satisfy ``diffby``, as in
+    :meth:`Matcher.get_all_pairs`.
     """
     sameby, diffby = _validate(sameby, diffby)
 
@@ -709,10 +711,20 @@ def _matching_source(dframe, columns, multilabel_col=None):
         yield connection.from_df(frame), "copairs_row_id", aliases
 
 
+def _differs(column):
+    """Return SQL for rows ``a`` and ``b`` differing in ``column``, as in :class:`Matcher`.
+
+    A missing value never equals anything, so it differs from every value,
+    including another missing value; plain ``<>`` would be NULL for it.
+    """
+    left, right = f"a.{column}", f"b.{column}"
+    return f"({left} <> {right} OR {left} IS NULL OR {right} IS NULL)"
+
+
 def _matching_candidates(source, row, aliases, sameby, diffby):
     conditions = [f"a.{row} < b.{row}"]
     conditions.extend(f"a.{aliases[name]} = b.{aliases[name]}" for name in sameby)
-    conditions.extend(f"a.{aliases[name]} <> b.{aliases[name]}" for name in diffby)
+    conditions.extend(_differs(aliases[name]) for name in diffby)
     return source.set_alias("a").join(source.set_alias("b"), " AND ".join(conditions))
 
 
@@ -774,6 +786,9 @@ def find_pairs_multilabel(
         limits the index's eager expansion. Matching results can still be
         large. Both backends find the same pairs, possibly in a different order.
         ``"cuda"`` uses Numba for matching.
+
+    Missing values in single-label columns never satisfy ``sameby`` and always
+    satisfy ``diffby``, as in :meth:`MatcherMultilabel.get_all_pairs`.
 
     Returns
     -------

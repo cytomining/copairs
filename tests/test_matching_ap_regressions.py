@@ -7,6 +7,7 @@ import duckdb
 import pandas as pd
 import pytest
 
+from copairs import Matcher, MatcherMultilabel
 from copairs.map import multilabel, average_precision, mean_average_precision
 from tests.helpers import run_isolated
 from copairs.matching import find_pairs, find_pairs_multilabel
@@ -199,3 +200,77 @@ def test_concurrent_matching_uses_independent_connections():
     )
     result = run_isolated(script, timeout=15)
     assert result.returncode == 0, result.stderr
+
+
+def _ordered_pairs(pairs):
+    return [(min(a, b), max(a, b)) for a, b in map(tuple, pairs)]
+
+
+MISSING_RULES = [
+    pytest.param([], ["d"], id="diff"),
+    pytest.param([], ["d", "e"], id="diff-two"),
+    pytest.param(["g"], ["d"], id="same-diff"),
+    pytest.param(["g"], ["d", "e"], id="same-diff-two"),
+    pytest.param(["g", "h"], ["d"], id="same-two-diff"),
+    pytest.param(["h"], [], id="same-missing"),
+]
+
+
+@pytest.mark.parametrize(("sameby", "diffby"), MISSING_RULES)
+def test_find_pairs_treats_missing_values_like_matcher(sameby, diffby):
+    """A missing value never equals anything and differs from everything."""
+    meta = pd.DataFrame(
+        {
+            "g": [1, 1, 1, 1, 2, 2, 2],
+            "h": ["x", "x", None, "x", "y", "y", "y"],
+            "d": [1, np.nan, 2, 1, np.nan, np.nan, 3],
+            "e": [1, 1, np.nan, 2, 5, 5, np.nan],
+        }
+    )
+    expected = Matcher(meta, list(meta), seed=0).get_all_pairs(sameby, diffby)
+    expected = sorted(_ordered_pairs(p for pairs in expected.values() for p in pairs))
+    assert expected  # the rules select some pairs, so the comparison is not vacuous
+    assert sorted(_ordered_pairs(find_pairs(meta, sameby, diffby))) == expected
+
+
+MISSING_MULTILABEL_RULES = [
+    pytest.param([], ["t", "p"], id="disjoint-diff"),
+    pytest.param(["t"], ["p"], id="shared-diff"),
+    pytest.param(["t", "g"], ["p"], id="shared-same-diff"),
+    pytest.param(["g"], ["t", "p"], id="same-disjoint-diff"),
+]
+
+
+@pytest.mark.parametrize("backend", ["numpy", "numba"])
+@pytest.mark.parametrize(("sameby", "diffby"), MISSING_MULTILABEL_RULES)
+def test_find_pairs_multilabel_treats_missing_values_like_matcher(
+    sameby, diffby, backend
+):
+    """Both backends keep pairs with a missing value in a different-by column."""
+    if backend == "numba":
+        pytest.importorskip("copairs.fastap.multilabel")
+    meta = pd.DataFrame(
+        {
+            "g": [1, 1, 1, 1, 2, 2],
+            "p": [1, 2, np.nan, 1, np.nan, np.nan],
+            "t": [["a"], ["b"], ["a", "c"], ["a", "b"], ["c"], ["b"]],
+        }
+    )
+    expected = MatcherMultilabel(meta, list(meta), "t", seed=0)
+    expected = expected.get_all_pairs(sameby, diffby)
+    found = find_pairs_multilabel(meta, sameby, diffby, "t", backend=backend)
+    if "t" in sameby:
+        pairs, labels, counts = found
+        observed = sorted(zip(np.repeat(labels, counts), _ordered_pairs(pairs)))
+        expected = sorted(
+            (key.t if isinstance(key, tuple) else key, pair)
+            for key, values in expected.items()
+            for pair in _ordered_pairs(values)
+        )
+        assert observed == expected
+    else:
+        expected = sorted(
+            _ordered_pairs(p for pairs in expected.values() for p in pairs)
+        )
+        assert sorted(_ordered_pairs(found)) == expected
+    assert expected
