@@ -103,6 +103,8 @@ class Matcher:
     def _null_sample(self, diffby_all: ColumnList, diffby_any: ColumnList):
         """Sample a pair from the frame."""
         valid = set(self.frozen_valid)
+        if len(valid) < 2:
+            raise UnpairedException("At least two rows are needed to sample a pair.")
         id1 = self.integers(0, len(valid) - 1)
         valid.remove(id1)
         valid = self._filter_diffby(id1, diffby_all, diffby_any, valid)
@@ -157,19 +159,21 @@ class Matcher:
         diffby: Union[str, ColumnList, ColumnDict],
         original_index: bool = True,
     ):
-        """Get all pairs with given params."""
+        """Get all pairs with given params.
+
+        Missing values never satisfy equality and always satisfy inequality.
+        """
         sameby, diffby = self._normalize_sameby_diffby(sameby, diffby)
         sameby, diffby = self._validate_inputs(sameby, diffby)
 
-        if not sameby["all"] and not sameby["any"]:
-            return self._no_sameby(diffby)
-
         pairs = dict()
-        if sameby["all"]:
-            pairs = self._sameby_all(sameby, diffby)
-
-        if sameby["any"]:
-            pairs = self._sameby_any(sameby, diffby, pairs)
+        if sameby["all"] or sameby["any"]:
+            if sameby["all"]:
+                pairs = self._sameby_all(sameby, diffby)
+            if sameby["any"]:
+                pairs = self._sameby_any(sameby, diffby, pairs)
+        else:
+            pairs = self._no_sameby(diffby)
 
         if original_index and self.original_index is not None:
             return self._get_original_index(pairs)
@@ -246,47 +250,56 @@ class Matcher:
             key = next(iter(sameby["all"]))
             return self._get_all_pairs_single(key, diffby["all"], diffby["any"])
         else:
-            ComposedKey = namedtuple("ComposedKey", sameby["all"])
-            sameby["all"] = sorted(sameby["all"], key=self.col_order.get)
+            fields = sameby["all"]
+            ComposedKey = namedtuple("ComposedKey", fields, rename=True)
+            search_col = min(fields, key=self.col_order.get)
+            anchor = fields.index(search_col)
             candidates = self._get_all_pairs_single(
-                sameby["all"][0], diffby["all"], diffby["any"]
+                search_col, diffby["all"], diffby["any"]
             )
-            col_ix = [self.col_to_ix[col] for col in sameby["all"][1:]]
+            col_ix = [
+                self.col_to_ix[col] for col in fields[:anchor] + fields[anchor + 1 :]
+            ]
+            values = self.values[:, col_ix]
+            complete = ~pd.isna(values).any(axis=1)
 
             pairs = dict()
             for key, indices in candidates.items():
                 for id1, id2 in indices:
-                    row1 = self.values[id1]
-                    row2 = self.values[id2]
-                    if np.all(row1[col_ix] == row2[col_ix]):
-                        vals = key, *row1[col_ix]
-                        key_tuple = ComposedKey(**dict(zip(sameby["all"], vals)))
-                        pair = (id1, id2)
-                        pairs.setdefault(key_tuple, list()).append(pair)
+                    row1, row2 = values[id1], values[id2]
+                    if not (complete[id1] and complete[id2] and np.all(row1 == row2)):
+                        continue
+                    key_tuple = ComposedKey(*row1[:anchor], key, *row1[anchor:])
+                    pair = (id1, id2)
+                    pairs.setdefault(key_tuple, list()).append(pair)
 
             return pairs
 
     def _sameby_any(self, sameby, diffby, pairs):
-        if pairs:
+        if sameby["all"]:
+            if not pairs:
+                return pairs
             pair_values = list(set(itertools.chain.from_iterable(pairs.values())))
-            pair_values = np.asarray([list(pair) for pair in pair_values])
             pairs_any = self._filter_pairs_by_condition(
                 pair_values, sameby["any"], condition="any_same"
             )
-            return {
-                k: [p for p in v if p in set(map(tuple, pairs_any))]
+            matching_pairs = set(map(tuple, pairs_any))
+            filtered = {
+                k: [tuple(sorted(p)) for p in v if p in matching_pairs]
                 for k, v in pairs.items()
             }
+            return {k: v for k, v in filtered.items() if v}
         else:
             pairs = set()
             for col in sameby["any"]:
                 col_pairs = self._get_all_pairs_single(
                     col, diffby["all"], diffby["any"]
                 )
-                pairs.update(set(itertools.chain.from_iterable(col_pairs.values())))
-            pairs = list(pairs)
-            pairs.sort(key=lambda x: (x[0], x[1]))
-            return {None: pairs}
+                pairs.update(
+                    tuple(sorted(pair))
+                    for pair in itertools.chain.from_iterable(col_pairs.values())
+                )
+            return {None: sorted(pairs)}
 
     def _get_all_pairs_single(
         self, sameby: str, diffby_all: ColumnList, diffby_any: ColumnList
@@ -331,7 +344,7 @@ class Matcher:
             mapper = self.reverse[diff_col]
             pairs.extend(self._get_full_pairs(mapper))
 
-        pairs = np.sort(np.asarray(pairs))
+        pairs = np.sort(np.asarray(pairs, dtype=np.intp).reshape(-1, 2), axis=1)
         pairs = np.unique(pairs, axis=0)
         return {None: list(map(tuple, pairs))}
 
@@ -366,29 +379,36 @@ class Matcher:
             for col in diffby_any:
                 val = row[self.col_to_ix[col]]
                 if pd.isna(val):
-                    continue
+                    return valid
                 mapper = self.reverse[col]
                 mapped.append(mapper[val])
-            if mapped:
-                valid = valid - set.intersection(*mapped)
+            valid = valid - set.intersection(*mapped)
         return valid
 
     def _get_full_pairs(self, mapper):
         pairs = []
         for key_a, key_b in itertools.combinations(mapper.keys(), 2):
             pairs.extend(itertools.product(mapper[key_a], mapper[key_b]))
-        pairs = np.array(pairs)
-        return pairs
+        # An NA differs from every value, including another NA.
+        known = set().union(*mapper.values())
+        missing = self.frozen_valid - known
+        pairs.extend(itertools.product(missing, known))
+        pairs.extend(itertools.combinations(missing, 2))
+        return np.sort(np.asarray(pairs, dtype=np.intp).reshape(-1, 2), axis=1)
 
     def _filter_pairs_by_condition(self, pairs, columns, condition="all_same"):
+        pairs = np.asarray(pairs, dtype=np.intp).reshape(-1, 2)
         col_ix = [self.col_to_ix[col] for col in columns]
-        vals_a = self.values[pairs[:, 0]][:, col_ix]
-        vals_b = self.values[pairs[:, 1]][:, col_ix]
+        vals_a = self.values[np.ix_(pairs[:, 0], col_ix)]
+        vals_b = self.values[np.ix_(pairs[:, 1], col_ix)]
 
+        comparable = ~(pd.isna(vals_a) | pd.isna(vals_b))
+        equal = np.zeros_like(comparable)
+        equal[comparable] = vals_a[comparable] == vals_b[comparable]
         if "same" in condition:
-            valid = vals_a == vals_b
+            valid = equal
         elif "diff" in condition:
-            valid = vals_a != vals_b
+            valid = ~equal
 
         if "all" in condition:
             valid = np.all(valid, axis=1)
@@ -410,77 +430,159 @@ class MatcherMultilabel:
     ):
         self.multilabel_col = multilabel_col
         self.size = dframe.shape[0]
-        self.multilabel_set = dframe[multilabel_col].apply(set)
-        dframe = dframe.explode(multilabel_col)
-        dframe = dframe.reset_index(names="__original_index")
-        self.original_index = dframe["__original_index"]
-        self.matcher = Matcher(dframe, columns, seed)
+        self.original_index = dframe.index
+        self._profiles = dframe[list(columns)].reset_index(drop=True).copy()
+        self.multilabel_set = dframe[multilabel_col].apply(set).to_numpy()
+        exploded = dframe.reset_index(drop=True).explode(multilabel_col)
+        self._exploded_positions = exploded.index.to_numpy()
+        self.matcher = Matcher(exploded.reset_index(drop=True), columns, seed)
 
-    def get_all_pairs(self, sameby: Union[str, ColumnList], diffby: ColumnList):
-        """Get all pairs with given params."""
-        diffby_multi = self.multilabel_col in diffby
-        if diffby_multi:
-            # Multilabel in diffby must be 'ALL' instead of 'ANY'
-            # Doing this filter afterwards
-            diffby = [col for col in diffby if self.multilabel_col != col]
-        if not diffby and not sameby and diffby_multi:
-            return self._only_diffby_multi()
-        pairs = self.matcher.get_all_pairs(sameby, diffby)
+    def get_all_pairs(
+        self,
+        sameby: str | ColumnList | ColumnDict,
+        diffby: str | ColumnList | ColumnDict,
+    ):
+        """Get distinct profile pairs in each matching group."""
+        sameby, diffby = self.matcher._normalize_sameby_diffby(sameby, diffby)
+        sameby, diffby = self.matcher._validate_inputs(sameby, diffby)
+        multilabel = self.multilabel_col
+        exploded_diffby = {
+            "all": [col for col in diffby["all"] if col != multilabel],
+            # A label set can satisfy any-difference, so the other columns
+            # cannot filter exploded candidates in this case.
+            "any": [] if multilabel in diffby["any"] else diffby["any"],
+        }
+        rules = self._difference_columns(diffby)
+        if not any([*sameby.values(), *exploded_diffby.values()]):
+            candidates = itertools.combinations(range(self.size), 2)
+            return {None: self._profile_pairs(candidates, rules)}
+
+        pairs = self.matcher.get_all_pairs(
+            sameby, exploded_diffby, original_index=False
+        )
+        result = {}
         for key, values in pairs.items():
-            values = np.asarray(values)
-            # Map to original_index
-            values[:, 0] = self.original_index[values[:, 0]]
-            values[:, 1] = self.original_index[values[:, 1]]
+            rows = np.asarray(values, dtype=np.intp).reshape(-1, 2)
+            profiles = np.sort(self._exploded_positions[rows], axis=1)
+            distinct = np.unique(profiles[profiles[:, 0] != profiles[:, 1]], axis=0)
+            result[key] = self._profile_pairs(distinct, rules)
+        return result
 
-            # Check all of the values in the multilabel_col are different
-            if diffby_multi:
-                labels_a = self.multilabel_set.iloc[values[:, 0]]
-                labels_b = self.multilabel_set.iloc[values[:, 1]]
-                valid = [len(a & b) == 0 for a, b in zip(labels_a, labels_b)]
-                values = values[valid]
-            pairs[key] = list(zip(*values.T))
-        return pairs
+    def _profile_pairs(self, pairs, rules):
+        return [
+            (self.original_index[a], self.original_index[b])
+            for a, b in pairs
+            if self._eligible(a, b, rules)
+        ]
 
-    def sample_null_pair(self, diffby: ColumnList, n_tries=5):
-        """Sample pairs from the data. It tries multiple times before raising an error."""
-        null_pair = self.matcher.sample_null_pair(diffby, n_tries)
-        id1, id2 = self.original_index[list(null_pair)].values
-        return id1, id2
+    def _difference_columns(self, rules):
+        def get_columns(columns):
+            return [
+                (col == self.multilabel_col, self._profiles[col].to_numpy())
+                for col in columns
+            ]
+
+        return get_columns(rules["all"]), get_columns(rules["any"])
+
+    def _eligible(self, a, b, rules):
+        def differs(rule):
+            multilabel, values = rule
+            if multilabel:
+                return self.multilabel_set[a].isdisjoint(self.multilabel_set[b])
+            left, right = values[a], values[b]
+            return pd.isna(left) or pd.isna(right) or left != right
+
+        diffby_all, diffby_any = rules
+        return all(map(differs, diffby_all)) and (
+            not diffby_any or any(map(differs, diffby_any))
+        )
+
+    def _sample_profile_pairs(self, diffby, size, n_tries, *, exact_fallback=False):
+        if size == 0:
+            return
+        if self.size < 2:
+            raise ValueError(
+                "Could not find a valid pair with fewer than two profiles."
+            )
+        sameby, diffby = self.matcher._normalize_sameby_diffby([], diffby)
+        if len(diffby["all"]) or len(diffby["any"]):
+            _, diffby = self.matcher._validate_inputs(sameby, diffby)
+        rules = self._difference_columns(diffby)
+
+        rng = self.matcher.rng
+        for _ in range(size * n_tries):
+            # Each ordered distinct pair has the same proposal probability.
+            a = rng.integers(self.size)
+            b = rng.integers(self.size - 1)
+            b += b >= a
+            if not self._eligible(a, b, rules):
+                continue
+            yield a, b
+            size -= 1
+            if size == 0:
+                return
+        if exact_fallback and size > 0 and n_tries > 0:
+            yield from self._sample_exact_profile_pairs(rules, size)
+            return
+        raise ValueError("Number of tries exhausted. Could not find a valid pair.")
+
+    def _sample_exact_profile_pairs(self, rules, size):
+        # Count the support and draw ranks into a second pass over it. The
+        # search has at most two passes and stores only the requested draws.
+        def eligible():
+            for a, b in itertools.combinations(range(self.size), 2):
+                if self._eligible(a, b, rules):
+                    yield a, b
+
+        count = sum(1 for _ in eligible())
+        if count == 0:
+            raise ValueError("Could not find a valid pair.")
+
+        ordered_ranks = self.matcher.rng.integers(2 * count, size=size)
+        ranks = ordered_ranks // 2
+        pairs = np.empty((size, 2), dtype=np.intp)
+        support = eligible()
+        previous_rank = -1
+        for i in np.argsort(ranks):
+            rank = int(ranks[i])
+            if rank != previous_rank:
+                pair = next(itertools.islice(support, rank - previous_rank - 1, None))
+                previous_rank = rank
+            pairs[i] = pair[::-1] if ordered_ranks[i] % 2 else pair
+        yield from map(tuple, pairs)
+
+    def sample_null_pair(self, diffby: str | ColumnList | ColumnDict, n_tries=5):
+        """Sample a distinct profile pair satisfying the difference rules.
+
+        The proposal is uniform over distinct profile pairs. Raise ValueError
+        if no proposal satisfies the rules within ``n_tries``.
+        """
+        a, b = next(self._sample_profile_pairs(diffby, 1, n_tries))
+        return self.original_index[a], self.original_index[b]
 
     def get_null_pairs(
         self,
-        diffby: ColumnList,
+        diffby: str | ColumnList | ColumnDict,
         size: int,
         n_tries=5,
         progress_bar: bool = True,
     ):
-        """Sample multiple null pairs at the same time."""
-        null_pairs = []
+        """Sample null pairs with a shared proposal budget and a sparse fallback.
 
-        iterator = range(size)
+        After ``size * n_tries`` proposals, sample any remaining draws by
+        scanning the eligible pair support without storing it.
+        """
+        iterator = self._sample_profile_pairs(
+            diffby, size, n_tries, exact_fallback=True
+        )
         if progress_bar:
             from tqdm.auto import tqdm
 
-            iterator = tqdm(iterator)
+            iterator = tqdm(iterator, total=size)
 
-        for _ in iterator:
-            null_pairs.append(self.matcher.sample_null_pair(diffby, n_tries))
-        null_pairs = np.array(null_pairs)
-        null_pairs[:, 0] = self.original_index[null_pairs[:, 0]].values
-        null_pairs[:, 1] = self.original_index[null_pairs[:, 1]].values
-        return null_pairs
-
-    def _only_diffby_multi(self):
-        """Process special case when it is filter only by the diffby=multilabel_col."""
-        pairs = self.get_all_pairs(self.multilabel_col, [])
-        pairs = itertools.chain.from_iterable(pairs.values())
-        pairs = set(map(frozenset, pairs))
-        all_pairs = itertools.combinations(range(self.size), 2)
-
-        def filter_fn(x):
-            return set(x) not in pairs
-
-        return {None: list(filter(filter_fn, all_pairs))}
+        return self.original_index.to_numpy()[
+            np.asarray(list(iterator), dtype=np.intp).reshape(-1, 2)
+        ]
 
 
 def find_pairs(
