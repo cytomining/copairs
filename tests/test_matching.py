@@ -20,7 +20,7 @@ def run_stress_sample_null(dframe, num_pairs):
         id1, id2 = null_pair[i]
         row1 = dframe.loc[id1]
         row2 = dframe.loc[id2]
-        assert (row1 != row2).all()
+        assert (row1.notna() & row2.notna() & row1.ne(row2)).all()
 
 
 def test_null_sample_large():
@@ -36,11 +36,13 @@ def test_null_sample_small():
 
 
 def test_null_sample_nan_vals():
-    """Test NaN values are ignored."""
+    """Test that a missing value cannot satisfy a difference rule."""
     dframe = create_dframe(4, 15)
     rng = np.random.default_rng(SEED)
     nan_mask = rng.random(dframe.shape) < 0.5
     dframe[nan_mask] = np.nan
+    dframe.iloc[0] = ["c0", "p0", "w0"]
+    dframe.iloc[1] = ["c1", "p1", "w1"]
     run_stress_sample_null(dframe, 1000)
 
 
@@ -53,7 +55,8 @@ def get_naive_pairs(dframe: pd.DataFrame, sameby, diffby):
     for col in sameby:
         index = (cross[f"{col}_x"] == cross[f"{col}_y"]) & index
     for col in diffby:
-        index = (cross[f"{col}_x"] != cross[f"{col}_y"]) & index
+        left, right = cross[f"{col}_x"], cross[f"{col}_y"]
+        index = left.notna() & right.notna() & left.ne(right) & index
 
     pairs = cross.loc[index, ["index_x", "index_y"]]
     # remove rows that pair themselves

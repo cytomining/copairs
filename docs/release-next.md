@@ -24,12 +24,10 @@ a group.
 
 ## Pair matching
 
-`find_pairs` and `find_pairs_multilabel` now treat a missing value in a
-`diffby` column as different from every value, including another missing
-value, as `Matcher` does. They used to drop every pair with a missing value
-in a `diffby` column. A missing value still never satisfies `sameby`. The
-average-precision functions reject missing values in rule columns, so only
-direct calls to the matching functions are affected.
+`Matcher` and `MatcherMultilabel` now follow the SQL matchers for scalar
+metadata comparisons. A comparison requires a known value on both profiles.
+For `diffby: any`, one known difference is enough to satisfy the rule.
+This also applies when sampling pairs for replicate-correlation nulls.
 
 ## Average precision inputs
 

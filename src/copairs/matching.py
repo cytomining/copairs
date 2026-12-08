@@ -93,6 +93,9 @@ class Matcher:
 
         self.values = dframe[columns].values
         self.reverse = {mapper.name: mapper.apply(set).to_dict() for mapper in mappers}
+        self._missing = {
+            col: set(np.flatnonzero(dframe[col].isna())) for col in columns
+        }
         self.rng = rng
         self.frozen_valid = frozenset(range(len(self.values)))
         self.col_to_ix = {c: i for i, c in enumerate(columns)}
@@ -100,12 +103,14 @@ class Matcher:
         self.n_pairs = n_pairs
         self.rand_iter = iter([])
 
-    def _null_sample(self, diffby_all: ColumnList, diffby_any: ColumnList):
+    def _null_sample(
+        self, diffby_all: ColumnList, diffby_any: ColumnList, anchors: Sequence[int]
+    ):
         """Sample a pair from the frame."""
-        valid = set(self.frozen_valid)
-        if len(valid) < 2:
+        if len(anchors) < 2:
             raise UnpairedException("At least two rows are needed to sample a pair.")
-        id1 = self.integers(0, len(valid) - 1)
+        id1 = anchors[self.integers(0, len(anchors) - 1)]
+        valid = set(anchors)
         valid.remove(id1)
         valid = self._filter_diffby(id1, diffby_all, diffby_any, valid)
 
@@ -126,9 +131,19 @@ class Matcher:
             diffby_all = [diffby] if isinstance(diffby, str) else diffby
             diffby_any = []
 
+        missing = set().union(*(self._missing[col] for col in diffby_all))
+        if len(diffby_any):
+            missing.update(
+                set.intersection(*(self._missing[col] for col in diffby_any))
+            )
+        anchors = (
+            sorted(self.frozen_valid - missing)
+            if missing
+            else range(len(self.frozen_valid))
+        )
         for _ in range(n_tries):
             try:
-                return self._null_sample(diffby_all, diffby_any)
+                return self._null_sample(diffby_all, diffby_any, anchors)
             except UnpairedException:
                 pass
         raise ValueError("Number of tries exhusted. Could not find a valid pair")
@@ -161,7 +176,7 @@ class Matcher:
     ):
         """Get all pairs with given params.
 
-        Missing values never satisfy equality and always satisfy inequality.
+        Each comparison requires known values on both sides.
         """
         sameby, diffby = self._normalize_sameby_diffby(sameby, diffby)
         sameby, diffby = self._validate_inputs(sameby, diffby)
@@ -356,41 +371,33 @@ class Matcher:
     def _filter_diffby(
         self, idx: int, diffby_all: ColumnList, diffby_any: ColumnList, valid: Set[int]
     ):
-        """
-        Remove from valid rows that have matches with idx in any of the diffby columns.
-
-        :idx: index of the row to be compared
-        :diffby: indices of columns that should have different values
-        :valid: candidate rows to be evaluated
-        :returns: subset of valid after removing indices.
-        """
+        """Keep candidates that satisfy the requested known differences."""
         row = self.values[idx]
         for col in diffby_all:
             val = row[self.col_to_ix[col]]
             if pd.isna(val):
+                return set()
+            valid = valid.difference(self.reverse[col][val], self._missing[col])
+        if len(diffby_any) == 0:
+            return valid
+
+        # A pair fails an any-different rule if every comparison is equal
+        # or unknown. Skip columns where the reference row is missing.
+        excluded = None
+        for col in diffby_any:
+            val = row[self.col_to_ix[col]]
+            if pd.isna(val):
                 continue
-            mapper = self.reverse[col]
-            valid = valid - mapper[val]
-        if diffby_any:
-            mapped = []
-            for col in diffby_any:
-                val = row[self.col_to_ix[col]]
-                if pd.isna(val):
-                    return valid
-                mapper = self.reverse[col]
-                mapped.append(mapper[val])
-            valid = valid - set.intersection(*mapped)
-        return valid
+            equal = self.reverse[col][val]
+            missing = self._missing[col]
+            blocked = equal | missing if missing else equal
+            excluded = blocked if excluded is None else excluded & blocked
+        return set() if excluded is None else valid - excluded
 
     def _get_full_pairs(self, mapper):
         pairs = []
         for key_a, key_b in itertools.combinations(mapper.keys(), 2):
             pairs.extend(itertools.product(mapper[key_a], mapper[key_b]))
-        # An NA differs from every value, including another NA.
-        known = set().union(*mapper.values())
-        missing = self.frozen_valid - known
-        pairs.extend(itertools.product(missing, known))
-        pairs.extend(itertools.combinations(missing, 2))
         return np.sort(np.asarray(pairs, dtype=np.intp).reshape(-1, 2), axis=1)
 
     def _filter_pairs_by_condition(self, pairs, columns, condition="all_same"):
@@ -405,7 +412,7 @@ class Matcher:
         if "same" in condition:
             valid = equal
         elif "diff" in condition:
-            valid = ~equal
+            valid = comparable & ~equal
 
         if "all" in condition:
             valid = np.all(valid, axis=1)
@@ -413,6 +420,13 @@ class Matcher:
             valid = np.any(valid, axis=1)
 
         return pairs[valid]
+
+
+def _known_label_set(labels):
+    """Return the known labels in a list or None for a missing list."""
+    if pd.api.types.is_scalar(labels) and pd.isna(labels):
+        return None
+    return {label for label in labels if not pd.isna(label)}
 
 
 class MatcherMultilabel:
@@ -432,7 +446,7 @@ class MatcherMultilabel:
         self._profile_values = {
             col: profiles[col].to_numpy() for col in profiles.columns
         }
-        self.multilabel_set = dframe[multilabel_col].apply(set).to_numpy()
+        self.multilabel_set = dframe[multilabel_col].map(_known_label_set).to_numpy()
         exploded = dframe.reset_index(drop=True).explode(multilabel_col)
         self._exploded_positions = exploded.index.to_numpy()
         self.matcher = Matcher(exploded.reset_index(drop=True), columns, seed)
@@ -442,7 +456,11 @@ class MatcherMultilabel:
         sameby: str | ColumnList | ColumnDict,
         diffby: str | ColumnList | ColumnDict,
     ):
-        """Get distinct profile pairs in each matching group."""
+        """Get distinct profile pairs in each matching group.
+
+        Each comparison requires known values on both sides. A pair satisfies
+        ``diffby`` on the multilabel column when its known lists are disjoint.
+        """
         sameby, diffby = self.matcher._normalize_sameby_diffby(sameby, diffby)
         sameby, diffby = self.matcher._validate_inputs(sameby, diffby)
         multilabel = self.multilabel_col
@@ -489,9 +507,10 @@ class MatcherMultilabel:
         def differs(rule):
             multilabel, values = rule
             if multilabel:
-                return self.multilabel_set[a].isdisjoint(self.multilabel_set[b])
+                left, right = self.multilabel_set[a], self.multilabel_set[b]
+                return left is not None and right is not None and left.isdisjoint(right)
             left, right = values[a], values[b]
-            return pd.isna(left) or pd.isna(right) or left != right
+            return not pd.isna(left) and not pd.isna(right) and left != right
 
         diffby_all, diffby_any = rules
         return all(map(differs, diffby_all)) and (
@@ -597,8 +616,7 @@ def find_pairs(
     If `rev`  is True sameby and diffby are swapped.
     Pairs use the numeric DataFrame index or a relation's ``index`` column.
     Index labels must be unique integers representable as ``uint32``.
-    Missing values never satisfy ``sameby`` and always satisfy ``diffby``, as in
-    :meth:`Matcher.get_all_pairs`.
+    Each ``sameby`` or ``diffby`` comparison requires a known value on both rows.
     """
     sameby, diffby = _validate(sameby, diffby)
 
@@ -711,20 +729,10 @@ def _matching_source(dframe, columns, multilabel_col=None):
         yield connection.from_df(frame), "copairs_row_id", aliases
 
 
-def _differs(column):
-    """Return SQL for rows ``a`` and ``b`` differing in ``column``, as in :class:`Matcher`.
-
-    A missing value never equals anything, so it differs from every value,
-    including another missing value; plain ``<>`` would be NULL for it.
-    """
-    left, right = f"a.{column}", f"b.{column}"
-    return f"({left} <> {right} OR {left} IS NULL OR {right} IS NULL)"
-
-
 def _matching_candidates(source, row, aliases, sameby, diffby):
     conditions = [f"a.{row} < b.{row}"]
     conditions.extend(f"a.{aliases[name]} = b.{aliases[name]}" for name in sameby)
-    conditions.extend(_differs(aliases[name]) for name in diffby)
+    conditions.extend(f"a.{aliases[name]} <> b.{aliases[name]}" for name in diffby)
     return source.set_alias("a").join(source.set_alias("b"), " AND ".join(conditions))
 
 
@@ -798,8 +806,8 @@ def find_pairs_multilabel(
     Notes
     -----
     The function asserts that `multilabel_col` is present in either `sameby` or `diffby`.
-    Missing values in single-label columns never satisfy ``sameby`` and always
-    satisfy ``diffby``, as in :meth:`MatcherMultilabel.get_all_pairs`.
+    Comparisons require a known value on both rows. An empty label list is a
+    known set of labels.
     """
     find = _multilabel_matcher(dframe, multilabel_col, kernels("ap_cpu", backend))
     return find(sameby, diffby)
@@ -868,6 +876,11 @@ def _find_pairs_multilabel_sql(
         # Join on the other metadata rules before expanding shared labels.
         label = aliases[multilabel_col]
         candidates = _matching_candidates(source, row, aliases, sameby, diffby)
+        if not shared:
+            # DuckDB can return an empty intersection when the right list is NULL.
+            candidates = candidates.filter(
+                f"a.{label} IS NOT NULL AND b.{label} IS NOT NULL"
+            )
         overlap = candidates.select(
             f"a.{row} AS row_1, b.{row} AS row_2, "
             f"list_intersect(a.{label}, b.{label}) AS shared_items"

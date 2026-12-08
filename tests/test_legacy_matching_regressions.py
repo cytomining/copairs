@@ -26,6 +26,16 @@ def test_replicate_features_follow_row_positions():
         assert width == 2
 
 
+def test_replicate_correlation_requires_known_different_plates():
+    """Exclude a profile whose unknown plate cannot establish a replicate."""
+    meta = pd.DataFrame({"c": ["a"] * 3, "plate": ["P1", "P2", None]})
+    feats = np.array([[0, 1, -1], [1, -1, 0], [1, 0, -1]], dtype=float)
+    stats, width = corr_between_replicates(feats, meta, ["c"], ["plate"], False)
+    assert stats.loc["a", "median"] == pytest.approx(-0.5)
+    assert stats.loc["a", "count"] == 1
+    assert width == 2
+
+
 def test_replicate_group_keys_and_endpoint_counts():
     """Compound groups remain distinct and both pair endpoints are counted."""
     feats = np.tile([0.0, 1.0, 2.0], (7, 1))
@@ -108,14 +118,65 @@ def test_matcher_composite_keys_allow_punctuation():
     assert next(iter(pairs)).c == 2
 
 
-def test_matcher_diffby_treats_missing_values_as_unequal():
-    """The missing column can satisfy an any-different rule."""
-    meta = pd.DataFrame({"g": [0, 0, 0], "d1": [pd.NA, "x", "y"], "d2": [0, 0, 0]})
+@pytest.mark.parametrize("multilabel", [False, True], ids=["scalar", "multilabel"])
+def test_matcher_diffby_requires_known_different_values(multilabel):
+    """Apply known-only inequality in every enumeration and sampling path."""
+    meta = pd.DataFrame(
+        {
+            "g": [0] * 6,
+            "d1": [pd.NA, "x", "y", pd.NA, "x", np.nan],
+            "d2": ["P", "P", "Q", "R", "Q", np.nan],
+            "d3": [0] * 6,
+            "t": [["a"]] * 6,
+        }
+    )
+    if multilabel:
+        matcher = MatcherMultilabel(meta, list(meta), "t", seed=0)
+    else:
+        columns = [col for col in meta if col != "t"]
+        matcher = Matcher(meta, columns, seed=0)
+
+    any_different = {
+        (0, 2),
+        (0, 3),
+        (0, 4),
+        (1, 2),
+        (1, 3),
+        (1, 4),
+        (2, 3),
+        (2, 4),
+        (3, 4),
+    }
+    for diffby, expected in (
+        (["d1"], {(1, 2), (2, 4)}),
+        (["d1", "d2"], {(1, 2)}),
+        ({"any": ["d1", "d2"]}, any_different),
+        ({"all": ["d1"], "any": ["d2", "d3"]}, {(1, 2)}),
+    ):
+        for sameby, group in ((["g"], 0), ([], None)):
+            pairs = matcher.get_all_pairs(sameby, diffby)[group]
+            assert {tuple(sorted(pair)) for pair in pairs} == expected
+        for _ in range(20):
+            pair = matcher.sample_null_pair(diffby, n_tries=100)
+            assert tuple(sorted(pair)) in expected
+
+
+def test_multilabel_matcher_distinguishes_missing_label_sets_from_empty_sets():
+    """A missing label set is unknown, while an empty set has no shared labels."""
+    meta = pd.DataFrame({"t": [None, [], [None, "a"], ["a"], pd.NA]})
+    matcher = MatcherMultilabel(meta, list(meta), "t", seed=0)
+    assert matcher.get_all_pairs([], ["t"]) == {None: [(1, 2), (1, 3)]}
+    assert matcher.get_all_pairs(["t"], []) == {"a": [(2, 3)]}
+    pairs = matcher.get_null_pairs(["t"], 50, progress_bar=False)
+    assert {tuple(sorted(pair)) for pair in pairs} == {(1, 2), (1, 3)}
+
+
+@pytest.mark.parametrize("diffby", [["plate"], {"any": ["plate", "well"]}])
+def test_matcher_null_skips_anchors_with_only_missing_values(diffby):
+    """Spend retries on profiles whose known values could satisfy the rules."""
+    meta = pd.DataFrame({"plate": [None] * 98 + ["P1", "P2"], "well": pd.NA})
     matcher = Matcher(meta, list(meta), seed=0)
-    expected = [(0, 1), (0, 2), (1, 2)]
-    diffby = {"any": ["d1", "d2"]}
-    assert sorted(matcher.get_all_pairs(["g"], diffby)[0]) == expected
-    assert sorted(matcher.get_all_pairs([], diffby)[None]) == expected
+    assert set(matcher.sample_null_pair(diffby)) == {98, 99}
 
 
 def test_multilabel_matcher_maps_unique_profiles():
