@@ -138,14 +138,27 @@ def test_pipeline(progress_bar: bool):
     )
 
 
-def test_average_precision_warns_about_profiles_without_positive_pairs(caplog):
+@pytest.mark.parametrize("multilabel", [False, True], ids=["single", "multilabel"])
+def test_average_precision_warns_about_profiles_without_positive_pairs(
+    caplog, multilabel
+):
     """Log one warning covering both negative-only and unpaired profiles."""
     meta = pd.DataFrame(
-        {"compound": ["A", "A", "B", "C"], "plate": ["p", "p", "p", "q"]}
+        {
+            "compound": ["A", "A", "B", "C"],
+            "plate": ["p", "p", "p", "q"],
+            "profile": [0, 1, 2, 3],
+        }
     )
+    score = average_precision
+    kwargs = {}
+    if multilabel:
+        meta["compound"] = [["A", "A2", "singleton"], ["A", "A2"], ["B"], ["C"]]
+        score = multilabel_average_precision
+        kwargs["multilabel_col"] = "compound"
 
     with caplog.at_level("WARNING", logger="copairs"):
-        result = average_precision(
+        result = score(
             meta,
             np.eye(len(meta)),
             pos_sameby=["compound"],
@@ -153,11 +166,24 @@ def test_average_precision_warns_about_profiles_without_positive_pairs(caplog):
             neg_sameby=["plate"],
             neg_diffby=["compound"],
             progress_bar=False,
+            **kwargs,
         )
 
-    assert result["n_pos_pairs"].tolist() == [1, 1, 0, 0]
-    assert result["n_total_pairs"].tolist() == [2, 2, 2, 0]
-    assert result["average_precision"].isna().tolist() == [False, False, True, True]
+    if multilabel:
+        assert sorted(zip(result["profile"], result["compound"])) == [
+            (0, "A"),
+            (0, "A2"),
+            (1, "A"),
+            (1, "A2"),
+        ]
+        assert result["n_pos_pairs"].tolist() == [1, 1, 1, 1]
+        assert result["n_total_pairs"].tolist() == [2, 2, 2, 2]
+        assert result["average_precision"].notna().all()
+    else:
+        assert result["profile"].tolist() == [0, 1, 2, 3]
+        assert result["n_pos_pairs"].tolist() == [1, 1, 0, 0]
+        assert result["n_total_pairs"].tolist() == [2, 2, 2, 0]
+        assert result["average_precision"].isna().tolist() == [False, False, True, True]
     assert caplog.messages == ["AP is undefined for 2 profiles with no positive pairs."]
 
 

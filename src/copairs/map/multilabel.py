@@ -18,7 +18,7 @@ from copairs.matching import (
 
 from .filter import flatten_str_list, evaluate_and_filter, validate_pipeline_input
 from .normalization import normalize_ap
-from .average_precision import attach_pairs, similarity_fns
+from .average_precision import attach_pairs, similarity_fns, _warn_no_positive_pairs
 
 logger = logging.getLogger("copairs")
 
@@ -102,6 +102,8 @@ def average_precision(
 
     Returns normalized_average_precision in addition to average_precision.
     Each row is one (profile, label) pair: the profile's AP for that label.
+    The result omits profiles with no positive pairs under any label and
+    logs a warning with their count when this occurs.
 
     The pair dictionary the APs were computed from, which
     ``null="permutation"`` in :func:`copairs.map.mean_average_precision`
@@ -271,6 +273,9 @@ def average_precision(
         "_lone": lone,
     }
     attach_pairs(results, pairs)
+    has_positives = np.zeros(len(meta), dtype=bool)
+    has_positives[profile] = True
+    _warn_no_positive_pairs(len(meta) - np.count_nonzero(has_positives))
     logger.info("Finished.")
     return (results, pairs) if return_pairs else results
 

@@ -19,6 +19,12 @@ from .normalization import normalize_ap
 logger = logging.getLogger("copairs")
 
 
+def _warn_no_positive_pairs(count: int) -> None:
+    """Log the number of input profiles for which AP is undefined."""
+    if count:
+        logger.warning("AP is undefined for %d profiles with no positive pairs.", count)
+
+
 # Key of the pairs an AP function attaches to the frame it returns.
 PAIRS_ATTR = "copairs_pairs"
 
@@ -478,11 +484,7 @@ def average_precision(
     normalized_scores = normalize_ap(ap_scores, M, N, backend=backend)
     meta.loc[paired_ix, "normalized_average_precision"] = normalized_scores
 
-    no_positives = meta["n_pos_pairs"].eq(0).sum()
-    if no_positives:
-        logger.warning(
-            "AP is undefined for %d profiles with no positive pairs.", no_positives
-        )
+    _warn_no_positive_pairs(int(meta["n_pos_pairs"].eq(0).sum()))
 
     logger.info("Finished.")
     pairs = {
