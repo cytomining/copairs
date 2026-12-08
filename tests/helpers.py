@@ -20,11 +20,14 @@ SEED = 0
 PROJECT_ROOT = Path(__file__).parents[1]
 
 
-def run_isolated(code: str) -> subprocess.CompletedProcess:
+def run_isolated(
+    code: str, timeout: float | None = None
+) -> subprocess.CompletedProcess:
     """Run ``code`` in a fresh interpreter on this checkout's sources.
 
     Keeps a crash in compiled code, or a module loaded by the code, out of
-    the test process.
+    the test process. Raises subprocess.TimeoutExpired after ``timeout``
+    seconds, when given.
     """
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join(
@@ -37,6 +40,7 @@ def run_isolated(code: str) -> subprocess.CompletedProcess:
         text=True,
         capture_output=True,
         check=False,
+        timeout=timeout,
     )
 
 

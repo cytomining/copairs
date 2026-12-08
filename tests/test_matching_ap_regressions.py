@@ -1,7 +1,5 @@
 """Regressions for matching profiles through metadata and feature positions."""
 
-import sys
-import subprocess
 from textwrap import dedent
 
 import numpy as np
@@ -10,6 +8,7 @@ import pandas as pd
 import pytest
 
 from copairs.map import multilabel, average_precision, mean_average_precision
+from tests.helpers import run_isolated
 from copairs.matching import find_pairs, find_pairs_multilabel
 from copairs.map.filter import extract_filters
 
@@ -198,4 +197,5 @@ def test_concurrent_matching_uses_independent_connections():
             other.result()
         """
     )
-    subprocess.run([sys.executable, "-c", script], check=True, timeout=15)
+    result = run_isolated(script, timeout=15)
+    assert result.returncode == 0, result.stderr
