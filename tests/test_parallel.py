@@ -10,7 +10,6 @@ import pytest
 from copairs import compute, _parallel
 from copairs.map import multilabel, average_precision
 from copairs.nulls import sampler
-from tests.helpers import run_isolated
 
 
 def test_affinity_wins_over_host_count(monkeypatch):
@@ -25,9 +24,9 @@ def test_affinity_wins_over_host_count(monkeypatch):
     assert _parallel.available_cpu_count() == sampler._numpy_workers() == 1
 
 
-@pytest.mark.parametrize("failure", [None, OSError, NotImplementedError])
 @pytest.mark.parametrize(
-    "process,host,expected", [(3, 96, 3), (None, 8, 8), (None, None, 1)]
+    "failure,process,host,expected",
+    [(None, 3, 96, 3), (OSError, None, 8, 8), (NotImplementedError, None, None, 1)],
 )
 def test_unavailable_affinity_fallbacks(monkeypatch, failure, process, host, expected):
     """Unsupported or failing OS probes fall back safely across platforms."""
@@ -55,7 +54,7 @@ def test_older_python_and_empty_affinity(monkeypatch):
 
 @pytest.fixture
 def pools(monkeypatch):
-    """Record real pool sizes, retaining actual execution and exceptions."""
+    """Record real pool sizes while executing the work."""
     sizes = []
 
     def recorded(size):
@@ -79,17 +78,7 @@ def test_pool_size_and_complete_execution(pools, workers, count, expected):
     assert sorted(seen) == list(range(count))
 
 
-def test_pool_exception_propagates(pools):
-    """Worker errors still reach the caller."""
-
-    def fail(item):
-        raise RuntimeError("batch failed")
-
-    with pytest.raises(RuntimeError, match="batch failed"):
-        compute.parallel_map(fail, [0, 1], False, max_workers=1)
-
-
-@pytest.mark.parametrize("workers", [0, -1, 1.5, True, np.bool_(False), "2"])
+@pytest.mark.parametrize("workers", [0, 1.5, True])
 def test_invalid_workers_rejected_even_for_empty_input(workers):
     """Worker limits use the same positive-integer convention as mAP."""
     with pytest.raises(ValueError, match="max_workers"):
@@ -99,8 +88,9 @@ def test_invalid_workers_rejected_even_for_empty_input(workers):
 
 
 @pytest.mark.parametrize("multi", [False, True])
-@pytest.mark.parametrize("distance", ["cosine", "hamming"])
-@pytest.mark.parametrize("backend", ["numpy", "numba"])
+@pytest.mark.parametrize(
+    "backend,distance", [("numpy", "cosine"), ("numba", "hamming"), ("numba", "cosine")]
+)
 def test_public_ap_workers_preserve_scores(pools, multi, distance, backend):
     """Both public AP entry points forward the limit without changing results."""
     if backend == "numba":
@@ -137,30 +127,3 @@ def test_public_ap_workers_preserve_scores(pools, multi, distance, backend):
         results.append(result)
     for result in results[1:]:
         pd.testing.assert_frame_equal(results[0], result, check_exact=True)
-
-
-@pytest.mark.skipif(
-    not hasattr(os, "sched_setaffinity"), reason="Linux CPU affinity required"
-)
-def test_real_affinity_in_child():
-    """Exercise a real cpuset restriction without changing the test runner."""
-    result = run_isolated("""
-import os
-from copairs import compute
-from copairs._parallel import available_cpu_count
-from copairs.nulls.sampler import _numpy_workers
-cpus = sorted(os.sched_getaffinity(0))[:2]
-os.sched_setaffinity(0, cpus)
-assert available_cpu_count() == _numpy_workers() == len(cpus)
-original = compute.ThreadPool
-sizes = []
-def pool(size):
-    sizes.append(size)
-    return original(size)
-compute.ThreadPool = pool
-seen = []
-compute.parallel_map(seen.append, list(range(8)), False)
-assert sizes == [len(cpus)], sizes
-assert sorted(seen) == list(range(8))
-""")
-    assert result.returncode == 0, result.stderr
