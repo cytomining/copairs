@@ -10,7 +10,12 @@ from scipy.spatial.distance import cdist
 
 from copairs import nulls
 from copairs._parallel import available_cpu_count
-from copairs.nulls.common import resolve_seed, check_null_size, check_max_workers
+from copairs.nulls.common import (
+    resolve_seed,
+    score_vector,
+    check_null_size,
+    check_max_workers,
+)
 from copairs.nulls.backend import check_backend, resolve_backend
 
 
@@ -460,6 +465,13 @@ def ap_contiguous(
         - Number of positive pairs (`num_pos`).
         - Total number of pairs (`counts`).
     """
+    if not len(counts):
+        if len(rel_k_list):
+            raise ValueError("counts are empty but relevance labels were provided")
+        return np.empty(0, dtype=np.float64), np.empty(
+            (0, 2), dtype=np.result_type(np.uint32, np.asarray(counts).dtype)
+        )
+
     # Convert counts into cutoff indices to segment relevance labels
     cutoffs = to_cutoffs(counts)
 
@@ -553,7 +565,16 @@ def _without_positives(confs: np.ndarray) -> np.ndarray:
     These configurations get NaN nulls and leave the draws of other
     configurations independent.
     """
-    return (confs[:, 0] == 0) & (confs[:, 1] >= 0)
+    no_positives = confs[:, 0] == 0
+    totals = confs[no_positives, 1]
+    if totals.size and (
+        totals.dtype.kind not in "biuf"
+        or not (
+            np.isfinite(totals) & (totals >= 0) & (totals == np.trunc(totals))
+        ).all()
+    ):
+        raise ValueError("each configuration needs a non-negative integer total")
+    return no_positives
 
 
 def p_values(
@@ -600,19 +621,24 @@ def p_values(
     -------
     np.ndarray
         An array of p-values corresponding to the input AP scores.
-        NaN AP scores return NaN p-values. Finite scores for configurations
-        without positives return p-values of 1.
+        NaN AP scores and ``null_size=0`` return NaN p-values. With positive
+        draws, finite scores for configurations without positives return 1.
     """
     check_backend(backend)
+    null_size = check_null_size(null_size)
+    scores = score_vector(ap_scores)
+    if len(scores) != len(null_confs):
+        raise ValueError(f"{len(scores)} scores but {len(null_confs)} configurations")
     # Identify unique configurations and their indices
     confs, rev_ix = np.unique(null_confs, axis=0, return_inverse=True)
     rev_ix = rev_ix.ravel()
     ranked = ~_without_positives(confs)
     pvals = np.empty(len(rev_ix), dtype=np.float32)
     rows = ranked[rev_ix]
-    scores = np.asarray(ap_scores).reshape(len(ap_scores))
     pvals[~rows] = np.where(
-        np.isnan(np.asarray(scores[~rows], dtype=np.float64)), np.nan, 1
+        (null_size == 0) | np.isnan(np.asarray(scores[~rows], dtype=np.float64)),
+        np.nan,
+        1,
     )
     index = np.cumsum(ranked) - 1  # configuration -> row of confs[ranked]
     pvals[rows] = nulls.ap_pvalues(
@@ -682,6 +708,8 @@ def to_cutoffs(counts: np.ndarray) -> np.ndarray:
     """
     # Initialize an empty array for cutoff indices
     cutoffs = np.empty_like(counts)
+    if not cutoffs.size:
+        return cutoffs
 
     # Set the first cutoff to 0 (start of the first segment)
     cutoffs[0] = 0

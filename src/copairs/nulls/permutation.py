@@ -860,7 +860,13 @@ def group_layouts(groups, profile, num_pos, num_neg, pos_pairs, neg_pairs):
         int(neg_pairs.max()) if neg_pairs.size else -1,
     )
     group_of = np.full(n_prof, -1, dtype=np.int64)
+    if any(len(ix) == 0 for ix in groups):
+        raise ValueError("a permutation group needs at least one member")
     rows = np.concatenate(groups) if groups else np.zeros(0, dtype=np.int64)
+    if (num_pos[rows] < 1).any():
+        raise ValueError(
+            "each permutation group member needs at least one positive pair"
+        )
     if len(np.unique(profile[rows])) != len(rows):
         raise ValueError("the permutation null needs each profile in one group")
     for g, ix in enumerate(groups):
@@ -1746,6 +1752,9 @@ def _label_layouts(
         key = int(values[0])
         label = labels[key]
         members = profile[ix]
+        positives = num_pos[ix]
+        if (positives < 1).any():
+            raise ValueError(f"group {label!r}: each member needs a positive pair")
         n = len(members)
         if len(np.unique(members)) != n:
             raise ValueError(f"group {label!r}: its rows must be distinct profiles")
@@ -1755,7 +1764,7 @@ def _label_layouts(
         local[members] = -1
         degree = np.bincount(edges.ravel(), minlength=n)
         n_neg = nbr_ptr[members + 1] - nbr_ptr[members]
-        check_pair_counts(degree, members, num_pos[ix], "positive", label)
+        check_pair_counts(degree, members, positives, "positive", label)
         check_pair_counts(n_neg, members, num_neg[ix], "negative", label)
         comps, block_of = np.unique(comp[members], return_inverse=True)
         size = sum(len(comp_profiles[int(c)]) for c in comps) - n

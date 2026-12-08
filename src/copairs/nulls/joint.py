@@ -36,6 +36,7 @@ from copairs.nulls.common import (
     stream_key,
     group_edges,
     resolve_seed,
+    score_vector,
     make_head_sort,
     tie_thresholds,
     check_null_size,
@@ -477,6 +478,8 @@ def joint_plan(signatures, seed: int) -> tuple[np.ndarray, ...]:
     num_pos, num_neg, inc_edge = [], [], []
     for members, edges in signatures:
         n = len(members)
+        if n == 0:
+            raise ValueError("a joint null signature needs at least one member")
         incident = [[] for _ in range(n)]
         for e, (i, j) in enumerate(edges):
             if i == j or not (0 <= i < n and 0 <= j < n):
@@ -563,13 +566,17 @@ def joint_pvalues(
     ``(members, edges)`` pair (:func:`canonical_signature`) of its members'
     ``(num_pos, num_neg)`` and its positive pairs between local member
     indices. ``p_g = (1 + #{null >= thr_g}) / (null_size + 1)`` with ``thr_g``
-    from :func:`~copairs.nulls.tie_thresholds`. NaN scores return NaN
-    p-values. Nulls are generated in chunks on ``backend`` (see
+    from :func:`~copairs.nulls.tie_thresholds`. Scores may be a vector or a
+    column vector. NaN scores and ``null_size=0`` return NaN p-values.
+    Nulls are generated in chunks on ``backend`` (see
     :func:`joint_nulls`). The Numba backend samples a chunk of many
     signatures per launch.
     """
+    scores = score_vector(scores)
     thr = tie_thresholds(scores)
     sig_ix = np.asarray(sig_ix, dtype=np.int64)
+    if sig_ix.ndim != 1:
+        raise ValueError("sig_ix must be a one-dimensional array")
     if len(sig_ix) != len(thr):
         raise ValueError(f"{len(thr)} scores but {len(sig_ix)} sig_ix")
     if len(sig_ix) and (sig_ix.min() < 0 or sig_ix.max() >= len(signatures)):
