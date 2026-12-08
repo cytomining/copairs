@@ -94,6 +94,8 @@ def average_precision(
     progress_bar: bool = True,
     return_pairs: bool = False,
     backend: Literal["numpy", "numba", "cuda"] = "numpy",
+    *,
+    max_workers: int | None = None,
 ) -> pd.DataFrame:
     """
     Compute average precision with multilabel support.
@@ -136,6 +138,8 @@ def average_precision(
         As there, ``batch_size`` and ``progress_bar`` apply only to
         distances without a kernel. ``"cuda"`` computes the similarities on
         the GPU and runs the rest as ``"numba"`` does, on the CPU.
+    max_workers : int, optional
+        NumPy similarity pool size cap, as in :func:`copairs.map.average_precision`.
 
     See Also
     --------
@@ -148,7 +152,7 @@ def average_precision(
     meta, columns = evaluate_and_filter(meta, columns)
     validate_pipeline_input(meta, feats, columns)
     distance_fn, similarity = similarity_fns(
-        fastap, backend, feats, distance, batch_size, progress_bar
+        fastap, backend, feats, distance, batch_size, progress_bar, max_workers
     )
     # Critical!, otherwise the indexing wont work
     meta = meta.reset_index(drop=True).copy()

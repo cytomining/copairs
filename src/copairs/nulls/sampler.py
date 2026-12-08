@@ -20,12 +20,12 @@ bitwise identical to the NumPy backend (tested), and :mod:`copairs.nulls.cuda`
 ports it line by line, stepping long gaps in float32.
 """
 
-import os
 import math
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
+from copairs._parallel import available_cpu_count
 from copairs.nulls.philox import M32, S32, uniform53, philox4x32, config_key_arrays
 from copairs.nulls.backend import (
     resolve_backend,
@@ -441,11 +441,5 @@ def _ap_nulls(
 
 
 def _numpy_workers() -> int:
-    """Threads of the NumPy backend: the CPUs this process may run on.
-
-    That is the process's CPU affinity where the OS reports it (it follows
-    ``taskset`` and Slurm allocations), else ``os.cpu_count()``.
-    """
-    if hasattr(os, "sched_getaffinity"):
-        return len(os.sched_getaffinity(0))
-    return os.cpu_count() or 1
+    """Return the usable CPU count for NumPy pools."""
+    return available_cpu_count()
