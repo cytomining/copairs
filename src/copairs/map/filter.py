@@ -17,7 +17,7 @@ def validate_pipeline_input(
     feats: np.ndarray,
     columns: list[str],
     *,
-    distance: str | Callable = "cosine",
+    distance: str | Callable | None = None,
 ) -> None:
     """Validate the metadata and features for consistency and completeness.
 
@@ -29,9 +29,11 @@ def validate_pipeline_input(
         The feature matrix where rows correspond to profiles in the metadata.
     columns : list[str]
         List of column names in the metadata to validate for null values.
-    distance : str or callable
-        Metric used to score pairs. Cosine requires nonzero rows and correlation
-        requires nonconstant rows.
+    distance : str or callable, optional
+        Metric used to score pairs. ``"cosine"`` and ``"abs_cosine"`` require
+        nonzero rows and ``"correlation"`` requires nonconstant rows. By default
+        (``None``), and for any other metric or a callable, no metric-specific
+        check runs.
 
     Raises
     ------

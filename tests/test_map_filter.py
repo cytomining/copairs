@@ -76,6 +76,20 @@ def test_validate_pipeline_input_accepts_a_dataframe_of_features():
         validate_pipeline_input(meta, feats.replace(1.0, np.inf), ["compound"])
 
 
+def test_validate_pipeline_input_checks_the_metric_only_when_given():
+    """Zero and constant rows are valid for a validation without a metric."""
+    meta = pd.DataFrame({"g": ["a", "b", "c"]})
+    zero = np.array([[0.0, 0.0], [1.0, 2.0], [3.0, 1.0]])
+    constant = np.array([[2.0, 2.0], [1.0, 2.0], [3.0, 1.0]])
+    for feats in (zero, constant):
+        validate_pipeline_input(meta, feats, ["g"])
+        validate_pipeline_input(meta, feats, ["g"], distance="euclidean")
+    with pytest.raises(ValueError, match="zero-norm"):
+        validate_pipeline_input(meta, zero, ["g"], distance="cosine")
+    with pytest.raises(ValueError, match="constant"):
+        validate_pipeline_input(meta, constant, ["g"], distance="correlation")
+
+
 def test_prepare_pipeline_input_filters_and_validates_the_selected_rows():
     """Gather features only when a query drops rows; validate what remains."""
     meta = pd.DataFrame({"g": list("aabb"), "p": [1, 2, 1, 2]})

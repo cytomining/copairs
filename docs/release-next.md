@@ -25,3 +25,10 @@ value, as `Matcher` does. They used to drop every pair with a missing value
 in a `diffby` column. A missing value still never satisfies `sameby`. The
 average-precision functions reject missing values in rule columns, so only
 direct calls to the matching functions are affected.
+
+## Average precision inputs
+
+`average_precision` and its multilabel counterpart now raise `ValueError`
+when a feature row is all zero (`cosine`, `abs_cosine`) or constant
+(`correlation`). They used to return `NaN` or undefined average precisions
+for those rows.
