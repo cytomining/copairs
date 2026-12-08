@@ -18,7 +18,7 @@ comes from Philox counters: sample ``j`` of a signature is a pure function of
 Sample ``j`` is defined by the scalar functions :func:`_make_sampler` builds,
 which use only IEEE additions, subtractions, multiplications, divisions,
 square roots and floors, in a fixed order: logarithms come from a fixed series
-and integer powers from repeated squaring, not from the math library, whose
+and exponentials from a fixed polynomial, not from the math library, whose
 last bits can differ between libm, NumPy's SIMD loops and compiled code.
 :func:`joint_nulls` performs the same operations vectorized over samples
 (``backend="numpy"``), or runs the scalar functions compiled by Numba
@@ -52,6 +52,12 @@ from copairs.nulls.backend import resolve_backend, _import_numba_backend
 
 # Below this mean, binomials are drawn by inversion; above it by BTRS.
 _INVERSION_MEAN = 10.0
+# With a mean below 10, the mass beyond 64 is below the resolution of a
+# 53-bit uniform (by the binomial Chernoff bound).
+_INVERSION_LIMIT = 64
+_INVERSION_UPPER_TAIL = 1.0 - 2.0**-16
+_COMPLEMENT_SERIES = np.array([1.0 / (2 * k + 1) for k in range(17)])
+_EXP_SERIES = np.array([1.0 / math.factorial(k) for k in range(18)])
 # log(k!) for small k; larger k use Stirling's series. The table is data, the
 # same for every implementation.
 _LOG_FACTORIAL = np.array([math.lgamma(k + 1.0) for k in range(256)])
@@ -71,6 +77,41 @@ _CHUNK_ELEMENTS = 2**22
 # Bytes of the samples joint_pvalues sorts at once: one chunk of each
 # signature of a batch (Numba samples a batch per launch).
 _BATCH_BYTES = 2**26
+
+
+def _inversion_mass(n, q):
+    """Return ``P(X=0)`` as a polynomial times an integral power of two."""
+    # log1p(-q) = -2 atanh(q / (2 - q)); forming 1 - q first loses
+    # significant bits when n is large and q is small.
+    t = q / (2.0 - q)
+    z = t * t
+    log_complement = _COMPLEMENT_SERIES[-1]
+    for k in range(len(_COMPLEMENT_SERIES) - 2, -1, -1):
+        log_complement = log_complement * z + _COMPLEMENT_SERIES[k]
+    exponent = (-2.0 * (n * t)) * log_complement
+    power = np.floor(exponent / _LN2)
+    remainder = exponent - power * _LN2
+    exp_remainder = _EXP_SERIES[-1]
+    for k in range(len(_EXP_SERIES) - 2, -1, -1):
+        exp_remainder = exp_remainder * remainder + _EXP_SERIES[k]
+    return exp_remainder, power
+
+
+def _inversion_tail(n, s, mass, u):
+    """Invert using upper-tail sums to avoid subtracting two CDFs near one."""
+    limit = min(n, _INVERSION_LIMIT)
+    probs = np.empty(limit + 1, dtype=np.float64)
+    probs[0] = mass
+    for x in range(1, limit + 1):
+        mass = ((mass * (n - x + 1)) * s) / x
+        probs[x] = mass
+    right = 1.0 - u
+    remaining = 0.0
+    for x in range(limit, 0, -1):
+        remaining += probs[x]
+        if remaining > right:
+            return x
+    return 0
 
 
 def _make_sampler(philox, uniform, jit=lambda f: f):
@@ -98,16 +139,8 @@ def _make_sampler(philox, uniform, jit=lambda f: f):
             p = p * z + _LOG_SERIES[k]
         return e * _LN2 + 2.0 * s * p
 
-    @jit
-    def powi(x, n):
-        """``x ** n`` of an integer ``n >= 0`` by repeated squaring."""
-        r = 1.0
-        while n > 0:
-            if n & 1:
-                r *= x
-            x *= x
-            n >>= 1
-        return r
+    inversion_mass = jit(_inversion_mass)
+    inversion_tail = jit(_inversion_tail)
 
     @jit
     def log_factorial(k):
@@ -141,13 +174,20 @@ def _make_sampler(philox, uniform, jit=lambda f: f):
             u, _ = pair(c0, c1, block, stream, k0, k1)
             block += 1
             s = q / (1.0 - q)
-            a = (n + 1) * s
-            r = powi(1.0 - q, n)
-            x = 0
-            while u > r and x < n:
-                u -= r
-                x += 1
-                r *= a / x - s
+            if q == 0.5:
+                r = math.ldexp(1.0, -n)
+            else:
+                exp_remainder, power = inversion_mass(n, q)
+                r = math.ldexp(exp_remainder, int(power))
+            if u >= _INVERSION_UPPER_TAIL:
+                x = inversion_tail(n, s, r, u)
+            else:
+                x = 0
+                limit = min(n, _INVERSION_LIMIT)
+                while u > r and x < limit:
+                    u -= r
+                    x += 1
+                    r = ((r * (n - x + 1)) * s) / x
         else:
             spq = math.sqrt(n * q * (1.0 - q))
             b = 1.15 + 2.53 * spq
@@ -254,19 +294,6 @@ def _log_np(x):
     return out
 
 
-def _powi_np(x, n):
-    """``x ** n`` elementwise by repeated squaring, as in :func:`_make_sampler`."""
-    r = np.ones(x.shape)
-    n = n.copy()
-    with np.errstate(under="ignore"):
-        while (n > 0).any():
-            odd = (n & 1) == 1
-            r = np.where(odd, r * x, r)
-            x = x * x
-            n >>= 1
-    return r
-
-
 def _log_factorial_np(k):
     """log(k!) of integer-valued floats ``k >= 0``, as in :func:`_make_sampler`."""
     x = np.maximum(k, 256.0) + 1.0
@@ -296,15 +323,21 @@ def _binomial_np(n, p, c0, c1, block, stream, k0, k1):
         u, _ = uniform_pair(c0[inv], c1[inv], block[inv], stream, k0, k1)
         block[inv] += 1
         s = qi / (1.0 - qi)
-        a = (ni + 1) * s
-        r = _powi_np(1.0 - qi, ni)
+        exp_remainder, power = _inversion_mass(ni, qi)
+        r = np.ldexp(exp_remainder, power.astype(np.int32))
+        half = qi == 0.5
+        r[half] = np.ldexp(1.0, -ni[half])
         xi = np.zeros(inv.size, dtype=np.int64)
-        run = np.flatnonzero((u > r) & (xi < ni))
+        upper_tail = u >= _INVERSION_UPPER_TAIL
+        for i in np.flatnonzero(upper_tail):
+            xi[i] = _inversion_tail(int(ni[i]), float(s[i]), float(r[i]), float(u[i]))
+        limit = np.minimum(ni, _INVERSION_LIMIT)
+        run = np.flatnonzero((u > r) & ~upper_tail)
         while run.size:
             u[run] -= r[run]
             xi[run] += 1
-            r[run] *= a[run] / xi[run] - s[run]
-            run = run[(u[run] > r[run]) & (xi[run] < ni[run])]
+            r[run] = ((r[run] * (ni[run] - xi[run] + 1)) * s[run]) / xi[run]
+            run = run[(u[run] > r[run]) & (xi[run] < limit[run])]
         x[inv] = xi
     rej = np.flatnonzero(live & ~(n * q < _INVERSION_MEAN))
     if rej.size:
