@@ -131,6 +131,24 @@ def test_multilabel_matcher_maps_unique_profiles():
     assert matcher.get_all_pairs([], ["t"]) == {None: disjoint}
 
 
+def test_multilabel_matcher_omits_groups_with_no_pairs():
+    """Filter out empty sameby groups and keep the ungrouped result shape."""
+    meta = pd.DataFrame(
+        {
+            "g": [0, 0, 1, 1],
+            "plate": [0, 1, 0, 1],
+            "t": [["x", "y"], ["x", "z"], ["a"], ["b"]],
+        }
+    )
+    matcher = MatcherMultilabel(meta, list(meta), "t", seed=0)
+    assert matcher.get_all_pairs(["g"], ["t"]) == {1: [(2, 3)]}
+
+    overlapping = MatcherMultilabel(meta.iloc[:2], list(meta), "t", seed=0)
+    assert overlapping.get_all_pairs(["g"], ["t"]) == {}
+    assert overlapping.get_all_pairs([], ["t"]) == {None: []}
+    assert overlapping.get_all_pairs([], ["t", "plate"]) == {None: []}
+
+
 def test_multilabel_null_pairs_satisfy_profile_diffby():
     """Sampling never returns a self-pair or a pair sharing a forbidden label."""
     meta = pd.DataFrame(

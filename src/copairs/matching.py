@@ -453,7 +453,8 @@ class MatcherMultilabel:
             "any": [] if multilabel in diffby["any"] else diffby["any"],
         }
         rules = self._difference_columns(diffby)
-        if not any([*sameby.values(), *exploded_diffby.values()]):
+        grouped = any(sameby.values())
+        if not grouped and not any(exploded_diffby.values()):
             candidates = itertools.combinations(range(self.size), 2)
             return {None: self._profile_pairs(candidates, rules)}
 
@@ -465,7 +466,9 @@ class MatcherMultilabel:
             rows = np.asarray(values, dtype=np.intp).reshape(-1, 2)
             profiles = np.sort(self._exploded_positions[rows], axis=1)
             distinct = np.unique(profiles[profiles[:, 0] != profiles[:, 1]], axis=0)
-            result[key] = self._profile_pairs(distinct, rules)
+            profile_pairs = self._profile_pairs(distinct, rules)
+            if profile_pairs or not grouped:
+                result[key] = profile_pairs
         return result
 
     def _profile_pairs(self, pairs, rules):
