@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 from copairs.map import average_precision
+from copairs.compute import pairwise_corr
 from copairs.map.multilabel import average_precision as multilabel_average_precision
 
 
@@ -65,3 +66,21 @@ def test_angular_ap_handles_extreme_finite_scales(
     for scale in (10.0**-exponent, 10.0**exponent):
         result = run_ap(feats * dtype(scale), multilabel, metric, backend)
         np.testing.assert_array_equal(result["average_precision"], expected)
+
+
+def test_correlation_with_subnormal_row_variance():
+    """Check a subnormal row variance masked by a normal variance product."""
+    low = np.array([[0, 3e-23, 1e-22]], dtype=np.float32)
+    high = np.array([[0, 3e17, 1e18]], dtype=np.float32)
+    np.testing.assert_allclose(pairwise_corr(low, high), [1], atol=1e-7)
+
+
+def test_correlation_of_adjacent_extreme_feature_values():
+    """Centering adjacent values at the top of float64 preserves their order."""
+    high = np.finfo(np.float64).max
+    low = np.nextafter(high, 0)
+    np.testing.assert_allclose(
+        pairwise_corr(np.array([[high, low]]), np.array([[low, high]])),
+        [-1],
+        atol=1e-15,
+    )

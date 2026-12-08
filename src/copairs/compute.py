@@ -9,6 +9,7 @@ from scipy.spatial.distance import _METRICS_NAMES as SCIPY_METRICS_NAMES
 from scipy.spatial.distance import cdist
 
 from copairs import nulls
+from copairs._angular import rescaled_unit_rows
 from copairs._parallel import available_cpu_count
 from copairs.nulls.common import (
     resolve_seed,
@@ -130,16 +131,6 @@ def batch_processing(
     return batched_fn
 
 
-def _rescaled_unit_rows(samples: np.ndarray, *, center: bool = False) -> np.ndarray:
-    """Normalize rows after removing a power-of-two scale from each row."""
-    samples = samples.astype(np.result_type(samples, np.float64), copy=False)
-    exponent = np.frexp(np.abs(samples).max(axis=1, keepdims=True))[1]
-    rows = np.ldexp(samples, -exponent)
-    if center:
-        rows -= rows.mean(axis=1, keepdims=True)
-    return rows / np.linalg.norm(rows, axis=1, keepdims=True)
-
-
 def pairwise_corr(x_sample: np.ndarray, y_sample: np.ndarray) -> np.ndarray:
     """Compute the Pearson correlation coefficient for paired rows of two matrices.
 
@@ -160,16 +151,20 @@ def pairwise_corr(x_sample: np.ndarray, y_sample: np.ndarray) -> np.ndarray:
         x_center = x_sample - x_sample.mean(axis=1, keepdims=True)
         y_center = y_sample - y_sample.mean(axis=1, keepdims=True)
         numer = (x_center * y_center).sum(axis=1)
-        denom_sq = (x_center**2).sum(axis=1) * (y_center**2).sum(axis=1)
+        x_sq = (x_center**2).sum(axis=1)
+        y_sq = (y_center**2).sum(axis=1)
+        denom_sq = x_sq * y_sq
         corrs = numer / np.sqrt(denom_sq)
         unsafe = (
             ~np.isfinite(corrs)
             | ~np.isfinite(denom_sq)
             | (denom_sq < np.finfo(denom_sq.dtype).tiny)
+            | (x_sq < np.finfo(x_sq.dtype).tiny)
+            | (y_sq < np.finfo(y_sq.dtype).tiny)
         )
         if unsafe.any():
-            x_norm = _rescaled_unit_rows(x_sample[unsafe], center=True)
-            y_norm = _rescaled_unit_rows(y_sample[unsafe], center=True)
+            x_norm = rescaled_unit_rows(x_sample[unsafe], center=True)
+            y_norm = rescaled_unit_rows(y_sample[unsafe], center=True)
             corrs[unsafe] = (x_norm * y_norm).sum(axis=1)
     return corrs
 
@@ -196,7 +191,7 @@ def pairwise_cosine(x_sample: np.ndarray, y_sample: np.ndarray) -> np.ndarray:
             unit = rows / norms[:, np.newaxis]
             unsafe = ~np.isfinite(norms) | (norms < np.sqrt(np.finfo(norms.dtype).tiny))
             if unsafe.any():
-                unit[unsafe] = _rescaled_unit_rows(rows[unsafe])
+                unit[unsafe] = rescaled_unit_rows(rows[unsafe])
             normalized.append(unit)
         return np.sum(normalized[0] * normalized[1], axis=1)
 

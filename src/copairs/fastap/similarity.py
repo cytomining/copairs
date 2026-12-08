@@ -12,7 +12,7 @@ from typing import Callable
 import numba
 import numpy as np
 
-from copairs.compute import _rescaled_unit_rows
+from copairs._angular import rescaled_unit_rows
 from copairs._numba_cache import launch
 from copairs.fastap.ranking import index_pairs
 
@@ -52,7 +52,7 @@ def _unit_rows(
                 raw = block[unsafe]
                 if strict and not np.isfinite(raw).all():
                     raise ValueError("non-finite features; clean them first")
-                stable = _rescaled_unit_rows(raw, center=center)
+                stable = rescaled_unit_rows(raw, center=center)
                 if strict and not np.isfinite(stable).all():
                     raise ValueError(
                         "zero-norm feature vector; cosine similarity is undefined"
