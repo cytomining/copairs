@@ -441,9 +441,5 @@ def _ap_nulls(
 
 
 def _numpy_workers() -> int:
-    """Threads of the NumPy backend: the CPUs this process may run on.
-
-    That is the process's CPU affinity where the OS reports it (it follows
-    ``taskset`` and Slurm allocations), else ``os.cpu_count()``.
-    """
+    """Return the usable CPU count for NumPy pools."""
     return available_cpu_count()

@@ -37,8 +37,8 @@ def parallel_map(
     progress_bar : bool
         Whether to display progress.
     max_workers : int, optional
-        Maximum pool size. Defaults to CPUs available to this process, capped
-        by the number of items. Does not control native-library thread pools.
+        Pool size cap; defaults to usable CPUs, limited by the item count.
+        Does not control native-library thread pools.
     """
     max_workers = check_max_workers(max_workers)
     # Total number of items to process
@@ -85,8 +85,7 @@ def batch_processing(
         A function that computes pairwise operations (e.g., similarity or distance)
         between two arrays of features.
     max_workers : int, optional
-        Maximum concurrent NumPy batches, defaulting to the usable CPU count.
-        Does not change native-library thread settings.
+        NumPy pool size cap; see :func:`parallel_map`.
     progress_bar : bool
         Whether or not to show tqdm's progress bar.
 
@@ -333,8 +332,7 @@ def get_similarity_fn(
         If a callable is provided, it must accept the paramters associated with each
         callable function.
     max_workers : int, optional
-        Maximum concurrent NumPy batches, defaulting to the usable CPU count.
-        Does not change native-library thread settings.
+        NumPy pool size cap; see :func:`parallel_map`.
     progress_bar : bool
         Whether or not to show tqdm's progress bar.
 

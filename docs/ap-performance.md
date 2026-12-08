@@ -42,18 +42,12 @@ See [AP null sampling](ap-null-sampling.md) for acceleration of p-values.
 
 ## Thread settings
 
-NumPy similarity batches default to the CPUs in the process affinity mask,
-not all CPUs on the host. This respects `taskset` and SLURM/container cpuset
-restrictions. Where affinity is unavailable, copairs tries the process CPU
-count (Python 3.13+) and then the host count, falling back to one worker.
-The pool never creates more workers than there are batches.
-
-Use `max_workers` on both single-label and multilabel `average_precision` to
-limit simultaneous NumPy batches, including NumPy fallbacks from accelerated
-backends. This can reduce temporary feature-copy memory without changing
-scores. The option is a positive integer; `None` selects the automatic count.
-Existing mAP and AP p-value `max_workers` options control their own pools and
-must be passed separately.
+NumPy pools default to process affinity (`taskset` or SLURM/container cpusets),
+then process CPU count (Python 3.13+), host count, or one worker. They never
+exceed the number of batches. Set a positive `max_workers` on single-label or
+multilabel `average_precision` to limit concurrent batches and their temporary
+memory, including NumPy fallbacks from accelerated backends; `None` is automatic.
+Pass mAP and AP p-value worker limits separately:
 
 ```python
 ap = copairs.map.average_precision(

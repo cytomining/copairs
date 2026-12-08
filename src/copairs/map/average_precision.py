@@ -373,12 +373,9 @@ def average_precision(
         copy of ``feats`` (on the AP stage's device for ``"cuda"``) and drops
         it when it returns.
     max_workers : int, optional
-        Maximum concurrent NumPy similarity batches, including fallbacks from
-        accelerated backends. Defaults to the process CPU affinity where
-        available, otherwise the process/host CPU count. Set explicitly for
-        CPU quotas without affinity restrictions or to reduce batch memory.
-        Does not limit Numba, BLAS, DuckDB, or CUDA threads. Pass a separate
-        ``max_workers`` to mAP functions to control their null-sampling pools.
+        NumPy similarity pool size cap, including accelerated-backend fallbacks.
+        Defaults to usable CPUs; see :func:`copairs.compute.parallel_map`.
+        Does not change native-library threads or subsequent mAP worker limits.
 
     Returns
     -------

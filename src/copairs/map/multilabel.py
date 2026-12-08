@@ -139,10 +139,7 @@ def average_precision(
         distances without a kernel. ``"cuda"`` computes the similarities on
         the GPU and runs the rest as ``"numba"`` does, on the CPU.
     max_workers : int, optional
-        Limit concurrent NumPy similarity batches (including accelerated
-        backend fallbacks), as in :func:`copairs.map.average_precision`.
-        Defaults to the usable CPU count. Does not change Numba, BLAS,
-        DuckDB, or CUDA thread settings, or subsequent mAP worker settings.
+        NumPy similarity pool size cap, as in :func:`copairs.map.average_precision`.
 
     See Also
     --------
