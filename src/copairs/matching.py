@@ -680,7 +680,7 @@ def _relation_row_id_column(source: duckdb.DuckDBPyRelation) -> str:
     count, unique = source.aggregate(
         "count(*), count(DISTINCT CASE"
         f" WHEN {row} = trunc({row}) THEN try_cast({row} AS UINTEGER) END)"
-    ).fetchone()
+    ).fetchall()[0]
     if count != unique:
         raise ValueError(_PAIR_ID_ERROR)
     return row
