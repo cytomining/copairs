@@ -10,6 +10,9 @@ from copairs.compute import get_similarity_fn
 
 from .matching import Matcher, UnpairedException
 
+# Cap on the pairs per null sample, however many replicates a group has.
+_MAX_NULL_SAMPLE_WIDTH = 50
+
 
 def corr_from_null_pairs(
     X: np.ndarray, null_pairs, n_replicates, progress_bar: bool = True
@@ -216,7 +219,7 @@ def _null_sample_width(corr_df: pd.DataFrame) -> int:
     counts = corr_df.loc[corr_df["count"] > 0, "count"]
     if counts.empty:
         raise ValueError("No valid replicate correlations are available.")
-    return min(int(counts.median()), 50)
+    return min(int(counts.median()), _MAX_NULL_SAMPLE_WIDTH)
 
 
 def _legacy_null_sample_width(pairs: dict, sameby: list[str]) -> int:
@@ -227,7 +230,8 @@ def _legacy_null_sample_width(pairs: dict, sameby: list[str]) -> int:
         if len(sameby) > 1 and all(isinstance(value, str) for value in key):
             key = "_".join(key)
         first_endpoints.setdefault(key, set()).update(a for a, _ in group)
-    return min(int(np.median([len(group) for group in first_endpoints.values()])), 50)
+    median = int(np.median([len(group) for group in first_endpoints.values()]))
+    return min(median, _MAX_NULL_SAMPLE_WIDTH)
 
 
 def correlation_test(
