@@ -826,7 +826,7 @@ def _multilabel_matcher(dframe, multilabel_col: str, fastap=None):
                 sameby,
                 diffby,
                 multilabel_col,
-                candidate_first=fastap is not None,
+                ordered=fastap is not None,
             )
         return fastap.multilabel.indexed_pairs(
             dframe, sameby, diffby, multilabel_col, found
@@ -836,9 +836,14 @@ def _multilabel_matcher(dframe, multilabel_col: str, fastap=None):
 
 
 def _find_pairs_multilabel_sql(
-    dframe, sameby, diffby, multilabel_col, *, candidate_first=False
+    dframe, sameby, diffby, multilabel_col, *, ordered=False
 ):
-    """:func:`find_pairs_multilabel` in DuckDB SQL."""
+    """:func:`find_pairs_multilabel` in DuckDB SQL.
+
+    With ``ordered``, pairs are also sorted by their row positions (within
+    each label when the label column is shared) instead of following DuckDB's
+    row order. Shared labels are always sorted.
+    """
     shared = multilabel_col in sameby
     sameby = [name for name in sameby if name != multilabel_col]
     if not shared:
@@ -856,11 +861,11 @@ def _find_pairs_multilabel_sql(
         if not shared:
             negatives = overlap.filter("len(shared_items) = 0").select("row_1, row_2")
             return _fetch_pairs(
-                negatives.order("row_1, row_2") if candidate_first else negatives
+                negatives.order("row_1, row_2") if ordered else negatives
             )
 
         by_label = overlap.select("row_1, row_2, unnest(shared_items) AS matched_item")
-        order = "matched_item, row_1, row_2" if candidate_first else "matched_item"
+        order = "matched_item, row_1, row_2" if ordered else "matched_item"
         pairs = _fetch_pairs(by_label.order(order).select("row_1, row_2"))
         counts = (
             by_label.aggregate("matched_item, count(*) AS n_pairs", "matched_item")
