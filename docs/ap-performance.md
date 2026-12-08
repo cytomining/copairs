@@ -42,9 +42,10 @@ See [AP null sampling](ap-null-sampling.md) for acceleration of p-values.
 
 ## Thread settings
 
-NumPy pools default to process affinity (`taskset` or SLURM/container cpusets),
-then process CPU count (Python 3.13+), host count, or one worker. They never
-exceed the number of batches. Set a positive `max_workers` on single-label or
+NumPy pools use the smallest available affinity, process, or host CPU count,
+respecting both cpusets and Python 3.13+ `PYTHON_CPU_COUNT`/`-X cpu_count` caps.
+If all counts are unavailable, they use one worker; never more than the number
+of batches. Set a positive `max_workers` on single-label or
 multilabel `average_precision` to limit concurrent batches and their temporary
 memory, including NumPy fallbacks from accelerated backends; `None` is automatic.
 Pass mAP and AP p-value worker limits separately:

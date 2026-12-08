@@ -4,7 +4,8 @@ import os
 
 
 def available_cpu_count() -> int:
-    """Query affinity, process count (Python 3.13+), then host count."""
+    """Respect affinity and Python CPU-count caps, falling back to one."""
+    counts = []
     for probe in (
         lambda: len(os.sched_getaffinity(0)),
         lambda: os.process_cpu_count(),
@@ -13,7 +14,7 @@ def available_cpu_count() -> int:
         try:
             count = probe()
             if count is not None and count > 0:
-                return count
+                counts.append(count)
         except (AttributeError, OSError, NotImplementedError):
             pass
-    return 1
+    return min(counts, default=1)

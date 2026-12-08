@@ -12,14 +12,16 @@ from copairs.map import multilabel, average_precision
 from copairs.nulls import sampler
 
 
-def test_affinity_wins_over_host_count(monkeypatch):
-    """A four-CPU allocation on a 96-core node reports four, without caching."""
+def test_affinity_and_python_cpu_cap(monkeypatch):
+    """Use the smaller CPU limit and observe affinity changes without caching."""
     monkeypatch.setattr(os, "cpu_count", lambda: 96)
     monkeypatch.setattr(os, "process_cpu_count", lambda: 96, raising=False)
     monkeypatch.setattr(
         os, "sched_getaffinity", lambda pid: {1, 3, 5, 7}, raising=False
     )
     assert _parallel.available_cpu_count() == sampler._numpy_workers() == 4
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 2)
+    assert _parallel.available_cpu_count() == sampler._numpy_workers() == 2
     monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {1})
     assert _parallel.available_cpu_count() == sampler._numpy_workers() == 1
 
