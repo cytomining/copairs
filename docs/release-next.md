@@ -37,3 +37,8 @@ direct calls to the matching functions are affected.
 when a feature row is all zero (`cosine`, `abs_cosine`) or constant
 (`correlation`). They used to return `NaN` or undefined average precisions
 for those rows.
+
+A rule query that compares two columns in one clause, such as `a == b`,
+`a in b` or `a + b > 1`, now raises `ValueError`. Such a query used to
+resolve to one of the columns and skip the missing-value check on the other.
+Clauses joined by `and`, `or`, `&` or `|` may still name different columns.
