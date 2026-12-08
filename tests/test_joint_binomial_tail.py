@@ -48,6 +48,27 @@ def test_binomial_inversion_upper_tail(n, p, monkeypatch):
     np.testing.assert_array_equal(array_block, block)
 
 
+def test_binomial_inversion_ldexp_exponents_are_int32(monkeypatch):
+    """Keep the half-probability shortcut compatible with 32-bit C long."""
+    ldexp = np.ldexp
+
+    def ldexp_int32(x, exponent):
+        assert exponent.dtype == np.int32
+        return ldexp(x, exponent)
+
+    def uniform_pair(*_):
+        return np.array([2.0**-5]), np.array([0.0])
+
+    monkeypatch.setattr(joint.np, "ldexp", ldexp_int32)
+    monkeypatch.setattr(joint, "uniform_pair", uniform_pair)
+
+    zeros = np.zeros(1, dtype=np.uint64)
+    zero = np.uint64(0)
+    draws, blocks = joint._binomial_np([5], [0.5], zeros, zeros, zeros, 0, zero, zero)
+    np.testing.assert_array_equal(draws, [0])
+    np.testing.assert_array_equal(blocks, [1])
+
+
 def test_numba_binomial_inversion_upper_tail():
     """The compiled binomial sampler uses the same quantile at Philox's endpoint."""
     numba = pytest.importorskip("numba")

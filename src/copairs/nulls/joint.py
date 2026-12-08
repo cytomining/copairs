@@ -327,7 +327,8 @@ def _binomial_np(n, p, c0, c1, block, stream, k0, k1):
         exp_remainder, power = _inversion_mass(ni, qi)
         r = np.ldexp(exp_remainder, power.astype(np.int32))
         half = qi == 0.5
-        r[half] = np.ldexp(1.0, -ni[half])
+        # Here n / 2 < _INVERSION_MEAN, so n fits a portable int32 exponent.
+        r[half] = np.ldexp(1.0, -ni[half].astype(np.int32))
         xi = np.zeros(inv.size, dtype=np.int64)
         upper_tail = u >= _INVERSION_UPPER_TAIL
         for i in np.flatnonzero(upper_tail):
