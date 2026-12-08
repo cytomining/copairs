@@ -339,12 +339,9 @@ class Matcher:
         """Generate a dict with single NaN key containing all of the pairs with different values in any of specififed columns."""
         diffby = sorted(diffby, key=self.col_order.get)
 
-        pairs = []
-        for diff_col in diffby:
-            mapper = self.reverse[diff_col]
-            pairs.extend(self._get_full_pairs(mapper))
-
-        pairs = np.sort(np.asarray(pairs, dtype=np.intp).reshape(-1, 2), axis=1)
+        pairs = np.concatenate(
+            [self._get_full_pairs(self.reverse[diff_col]) for diff_col in diffby]
+        )
         pairs = np.unique(pairs, axis=0)
         return {None: list(map(tuple, pairs))}
 
