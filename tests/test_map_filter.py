@@ -67,6 +67,26 @@ def test_queries_resolve_membership_and_right_hand_columns(expression):
     assert filtered.index.tolist() == [0, 2]
 
 
+@pytest.mark.parametrize(
+    "expression", ["a != b", "b == a", "0 < a < b", "`a` >= `b`", "a in [1] and a == b"]
+)
+def test_queries_comparing_two_columns_are_rejected(expression):
+    """Only the first column would be checked for missing values, so refuse."""
+    meta = pd.DataFrame({"a": [1, 1, 2, 2], "b": [1.0, np.nan, 3.0, 2.0]})
+    with pytest.raises(ValueError, match="one column with constants"):
+        prepare_pipeline_input(meta, np.eye(4), [expression], [], [], ["a"])
+    with pytest.raises(ValueError, match="one column with constants"):
+        evaluate_and_filter(meta, [expression])
+
+
+def test_queries_may_name_another_column_in_a_string_constant():
+    """A quoted column name is a constant, not a second column."""
+    meta = pd.DataFrame({"a": ["b", "b", "c"], "b": [1, 2, 3]})
+    filtered, columns = evaluate_and_filter(meta, ["a == 'b'"])
+    assert columns == ["a"]
+    assert filtered.index.tolist() == [0, 1]
+
+
 def test_validate_pipeline_input_accepts_a_dataframe_of_features():
     """Inspect DataFrame features positionally, with scalar validity checks."""
     meta = pd.DataFrame({"compound": ["a", "b"]})

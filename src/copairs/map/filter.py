@@ -176,6 +176,7 @@ def extract_filters(
     ------
     ValueError:
         - If a metadata column or query expression is invalid (e.g., references a non-existent column).
+        - If a comparison in a query has a column on both sides.
         - If duplicate queries are found for the same metadata column.
     """
     queries, resolved = _resolve_columns(columns, df_columns)
@@ -202,12 +203,18 @@ def _query_columns(expression, df_columns):
         operands = tokens[left : left + 1]
         if operator in _COMPARISONS:
             operands.append(tokens[i + 1])
-        for operand in operands:
-            if operand.isidentifier() or operand.startswith("`"):
-                name = operand.strip("`")
-                if name in df_columns:
-                    names.append(name)
-                    break
+        found = [
+            operand.strip("`")
+            for operand in operands
+            if (operand.isidentifier() or operand.startswith("`"))
+            and operand.strip("`") in df_columns
+        ]
+        if len(found) > 1:
+            raise ValueError(
+                "A rule query may compare one column with constants, not "
+                f"columns with each other: {expression}"
+            )
+        names.extend(found)
     return list(dict.fromkeys(names))
 
 

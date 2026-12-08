@@ -405,8 +405,9 @@ def average_precision(
 
     A comparison such as ``"plate == 1"`` or a membership test such as
     ``"plate in [1, 2]"`` in a pair rule filters both inputs before either
-    pair set is built. The rule then uses the column ``plate``. Copairs
-    combines filters from all four rules with AND.
+    pair set is built. The rule then uses the column ``plate``. A comparison
+    may involve one column and constants; comparing two columns raises a
+    ``ValueError``. Copairs combines filters from all four rules with AND.
     """
     fastap = backend_module(backend)
 
