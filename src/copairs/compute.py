@@ -538,12 +538,7 @@ def get_null_dists(
         a specific configuration. Configurations without positives get NaN.
     """
     check_backend(backend)
-    # Take (n, 2) rows, or no configurations at all.
-    confs = np.asarray(confs)
-    if confs.size == 0:
-        confs = confs.reshape(0, 2)
-    elif confs.ndim != 2 or confs.shape[1] != 2:
-        raise ValueError(f"confs must have shape (n, 2), got {confs.shape}")
+    confs = _null_configurations(confs)
     null_size = check_null_size(null_size)
     seed = resolve_seed(seed)
     ranked = ~_without_positives(confs)
@@ -559,6 +554,16 @@ def get_null_dists(
     return out
 
 
+def _null_configurations(confs: np.ndarray) -> np.ndarray:
+    """Return configuration rows, accepting a plain empty list for zero rows."""
+    confs = np.asarray(confs)
+    if confs.shape == (0,):
+        return confs.reshape(0, 2)
+    if confs.ndim != 2 or confs.shape[1] != 2:
+        raise ValueError(f"confs must have shape (n, 2), got {confs.shape}")
+    return confs
+
+
 def _without_positives(confs: np.ndarray) -> np.ndarray:
     """Mask of the ``(n, 2)`` configurations with no positives (undefined AP).
 
@@ -567,8 +572,10 @@ def _without_positives(confs: np.ndarray) -> np.ndarray:
     """
     no_positives = confs[:, 0] == 0
     totals = confs[no_positives, 1]
+    if confs.dtype.kind == "b":
+        raise ValueError("configurations must be integer counts")
     if totals.size and (
-        totals.dtype.kind not in "biuf"
+        totals.dtype.kind not in "iuf"
         or not (
             np.isfinite(totals) & (totals >= 0) & (totals == np.trunc(totals))
         ).all()
@@ -627,6 +634,7 @@ def p_values(
     check_backend(backend)
     null_size = check_null_size(null_size)
     scores = score_vector(ap_scores)
+    null_confs = _null_configurations(null_confs)
     if len(scores) != len(null_confs):
         raise ValueError(f"{len(scores)} scores but {len(null_confs)} configurations")
     # Identify unique configurations and their indices

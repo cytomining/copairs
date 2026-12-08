@@ -97,13 +97,15 @@ def check_max_workers(max_workers):
 
 def check_null_size(null_size: int) -> int:
     """Return ``null_size`` as an int; raise unless it is a non-negative integer."""
-    if (
-        isinstance(null_size, (bool, np.bool_))
-        or int(null_size) != null_size
-        or null_size < 0
-    ):
-        raise ValueError(f"null_size must be a non-negative integer, got {null_size}")
-    return int(null_size)
+    try:
+        size = int(null_size)
+        if isinstance(null_size, (bool, np.bool_)) or size != null_size or size < 0:
+            raise ValueError
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(
+            f"null_size must be a non-negative integer, got {null_size}"
+        ) from None
+    return size
 
 
 def chunk_size(null_size: int, rows: int, budget_bytes: int) -> int:

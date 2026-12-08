@@ -46,6 +46,30 @@ def test_zero_positive_config_still_validates_total(total, null_size):
         compute.get_null_dists(confs, null_size, 0, progress_bar=False, backend="numpy")
 
 
+@pytest.mark.parametrize("confs", [[1, 3], [[1], [3]], np.empty((1, 0))])
+def test_compute_nulls_reject_invalid_configuration_shapes(confs):
+    """AP null wrappers report malformed configurations before looking up counts."""
+    with pytest.raises(ValueError, match=r"shape \(n, 2\)"):
+        compute.p_values(np.ones(len(confs)), confs, 0, 0, backend="numpy")
+    with pytest.raises(ValueError, match=r"shape \(n, 2\)"):
+        compute.get_null_dists(confs, 0, 0, backend="numpy")
+
+
+def test_compute_nulls_accept_empty_configuration_lists():
+    """A plain empty list represents zero AP configurations."""
+    assert compute.p_values([], [], 4, 0, backend="numpy").shape == (0,)
+    assert compute.get_null_dists([], 4, 0, backend="numpy").shape == (0, 4)
+
+
+@pytest.mark.parametrize("confs", [[[False, True]], [[True, True]]])
+def test_compute_nulls_reject_boolean_configurations(confs):
+    """Boolean counts are invalid with or without positive pairs."""
+    with pytest.raises(ValueError, match="configuration.*integer"):
+        compute.p_values([0.8], confs, 0, 0, backend="numpy")
+    with pytest.raises(ValueError, match="configuration.*integer"):
+        compute.get_null_dists(confs, 0, 0, backend="numpy")
+
+
 @pytest.mark.parametrize("null_size", [0, 4])
 def test_nulls_accept_column_vectors(null_size):
     """AP and joint p-value calls accept the same score shapes as copied mAP."""
@@ -128,6 +152,13 @@ def test_draw_and_seed_booleans(value):
         common.check_null_size(value)
     with pytest.raises(ValueError, match="seed"):
         common.check_seed(value)
+
+
+@pytest.mark.parametrize("value", [None, np.inf, -np.inf, np.nan, "five"])
+def test_invalid_null_sizes_raise_value_error(value):
+    """Invalid draw counts raise the same error regardless of conversion failure."""
+    with pytest.raises(ValueError, match="null_size must be a non-negative integer"):
+        common.check_null_size(value)
 
 
 @pytest.mark.parametrize("value", [1.0, np.float64(2.0)])
