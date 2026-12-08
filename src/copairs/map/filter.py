@@ -22,7 +22,7 @@ def validate_pipeline_input(
     ----------
     meta : pd.DataFrame
         The metadata DataFrame describing the profiles.
-    feats : np.ndarray
+    feats : np.ndarray or pd.DataFrame
         The feature matrix where rows correspond to profiles in the metadata.
     columns : list[str]
         List of column names in the metadata to validate for null values.
@@ -41,12 +41,11 @@ def validate_pipeline_input(
     if meta[columns].isna().any(axis=None):
         raise ValueError("metadata columns should not have null values.")
 
-    # Check if the number of rows in metadata matches the feature matrix
-    if len(meta) != len(feats):
-        raise ValueError("Metadata and features must have the same number of rows.")
-
+    feats = np.asarray(feats)
     if feats.ndim != 2 or feats.shape[1] == 0:
         raise ValueError("features must be a 2D matrix with at least one column.")
+    if len(meta) != len(feats):
+        raise ValueError("Metadata and features must have the same number of rows.")
     if not np.isfinite(feats).all():
         if np.isnan(feats).any():
             raise ValueError("features should not have null values.")
@@ -136,7 +135,7 @@ def extract_filters(
     ----------
     columns : List[str]
         A list of selected metadata column names or query expressions. Query expressions
-        should follow a valid syntax (e.g., "metadata_column > 5" or "metadata_column == 'value'").
+        can use comparisons and membership tests on matching columns.
     df_columns : List[str]
         All available metadata column names to validate against.
 
@@ -156,10 +155,33 @@ def extract_filters(
     return queries, list(itertools.chain.from_iterable(resolved.values()))
 
 
-# Skip string literals. A comparison inside a value does not name a pair column.
-_QUERY_COLUMN = re.compile(
-    r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|(`[^`]+`|\w+)\s*[=<>!]+"""
+# Keep quoted values and backticked column names intact while finding operators.
+_QUERY_TOKEN = re.compile(
+    r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`[^`]+`|\w+|[=<>!]+|[^\s]"""
 )
+_COMPARISONS = {"==", "!=", "<", "<=", ">", ">="}
+
+
+def _query_columns(expression, df_columns):
+    tokens = _QUERY_TOKEN.findall(expression)
+    names = []
+    for i in range(1, len(tokens) - 1):
+        operator = tokens[i]
+        if operator not in _COMPARISONS and operator != "in":
+            continue
+        left = i - 1
+        if operator == "in" and i >= 2 and tokens[left] == "not":
+            left -= 1
+        operands = tokens[left : left + 1]
+        if operator in _COMPARISONS:
+            operands.append(tokens[i + 1])
+        for operand in operands:
+            if operand.isidentifier() or operand.startswith("`"):
+                name = operand.strip("`")
+                if name in df_columns:
+                    names.append(name)
+                    break
+    return list(dict.fromkeys(names))
 
 
 def _resolve_columns(columns, df_columns):
@@ -170,8 +192,7 @@ def _resolve_columns(columns, df_columns):
         if spec in df_columns:
             names = [spec]
         else:
-            found = (match.strip("`") for match in _QUERY_COLUMN.findall(spec) if match)
-            names = list(dict.fromkeys(name for name in found if name in df_columns))
+            names = _query_columns(spec, df_columns)
             if not names:
                 raise ValueError(f"Invalid query or metadata column name: {spec}")
             queries.append(spec)

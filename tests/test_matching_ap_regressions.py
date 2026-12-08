@@ -125,7 +125,8 @@ def test_accelerated_matching_validates_index_labels():
 
 
 @pytest.mark.parametrize("multi", [False, True], ids=["single", "multilabel"])
-def test_ap_queries_match_manual_filtering_and_permutation(multi):
+@pytest.mark.parametrize("query", ["plate == 1", "plate in [1]", "1 == plate"])
+def test_ap_queries_match_manual_filtering_and_permutation(multi, query):
     """Metadata and features retain the same filtered positions through mAP."""
     meta = pd.DataFrame(
         {
@@ -140,9 +141,7 @@ def test_ap_queries_match_manual_filtering_and_permutation(multi):
     ap = multilabel.average_precision if multi else average_precision
     kwargs = {"multilabel_col": group} if multi else {}
     kwargs.update(progress_bar=False, max_workers=1, return_pairs=True)
-    actual, actual_pairs = ap(
-        meta, feats, [group], [], ["plate == 1"], [group], **kwargs
-    )
+    actual, actual_pairs = ap(meta, feats, [group], [], [query], [group], **kwargs)
     keep = [0, 2, 3, 5]
     expected, expected_pairs = ap(
         meta.iloc[keep], feats[keep], [group], [], ["plate"], [group], **kwargs

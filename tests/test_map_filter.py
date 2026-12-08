@@ -1,10 +1,11 @@
 """Tests data filtering by query."""
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from tests.helpers import simulate_random_dframe
-from copairs.map.filter import evaluate_and_filter
+from copairs.map.filter import evaluate_and_filter, validate_pipeline_input
 
 SEED = 0
 
@@ -50,3 +51,21 @@ def test_empty_result_from_valid_query(mock_dataframe):
     with pytest.raises(ValueError) as excinfo:
         evaluate_and_filter(mock_dataframe, ['p == "p4"'])
     assert "No data matched the query" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("expression", ["`plate id` in [1, 3]", "2 != `plate id`"])
+def test_queries_resolve_membership_and_right_hand_columns(expression):
+    """Membership and reversed comparisons keep the named matching column."""
+    meta = pd.DataFrame({"plate id": [1, 2, 3], "compound": ["a", "b", "c"]})
+    filtered, columns = evaluate_and_filter(meta, [expression, "compound"])
+    assert columns == ["plate id", "compound"]
+    assert filtered.index.tolist() == [0, 2]
+
+
+def test_validate_pipeline_input_accepts_a_dataframe_of_features():
+    """Inspect DataFrame features positionally, with scalar validity checks."""
+    meta = pd.DataFrame({"compound": ["a", "b"]})
+    feats = pd.DataFrame([[0.0, 1.0], [1.0, 0.0]])
+    validate_pipeline_input(meta, feats, ["compound"])
+    with pytest.raises(ValueError, match="infinite"):
+        validate_pipeline_input(meta, feats.replace(1.0, np.inf), ["compound"])

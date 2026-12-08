@@ -403,9 +403,10 @@ def average_precision(
         * Negative pairs are defined by `neg_diffby` (profiles differ in these metadata values)
           and optionally constrained by `neg_sameby` (profiles share these metadata values if specified).
 
-    A comparison such as ``"plate == 1"`` in a pair rule filters both inputs
-    before either pair set is built. The rule then uses the column ``plate``.
-    Copairs combines comparisons from all four rules with AND.
+    A comparison such as ``"plate == 1"`` or a membership test such as
+    ``"plate in [1, 2]"`` in a pair rule filters both inputs before either
+    pair set is built. The rule then uses the column ``plate``. Copairs
+    combines filters from all four rules with AND.
     """
     fastap = backend_module(backend)
 
