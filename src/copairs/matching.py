@@ -428,7 +428,10 @@ class MatcherMultilabel:
         self.multilabel_col = multilabel_col
         self.size = dframe.shape[0]
         self.original_index = dframe.index
-        self._profiles = dframe[list(columns)].reset_index(drop=True).copy()
+        profiles = dframe[list(columns)]
+        self._profile_values = {
+            col: profiles[col].to_numpy() for col in profiles.columns
+        }
         self.multilabel_set = dframe[multilabel_col].apply(set).to_numpy()
         exploded = dframe.reset_index(drop=True).explode(multilabel_col)
         self._exploded_positions = exploded.index.to_numpy()
@@ -469,16 +472,14 @@ class MatcherMultilabel:
         return result
 
     def _profile_pairs(self, pairs, rules):
-        return [
-            (self.original_index[a], self.original_index[b])
-            for a, b in pairs
-            if self._eligible(a, b, rules)
-        ]
+        if any(rules):
+            pairs = ((a, b) for a, b in pairs if self._eligible(a, b, rules))
+        return [(self.original_index[a], self.original_index[b]) for a, b in pairs]
 
     def _difference_columns(self, rules):
         def get_columns(columns):
             return [
-                (col == self.multilabel_col, self._profiles[col].to_numpy())
+                (col == self.multilabel_col, self._profile_values[col])
                 for col in columns
             ]
 
