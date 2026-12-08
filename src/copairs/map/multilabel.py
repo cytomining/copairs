@@ -16,7 +16,7 @@ from copairs.matching import (
     find_pairs_multilabel,
 )
 
-from .filter import prepare_pipeline_input, validate_pipeline_input
+from .filter import prepare_pipeline_input
 from .normalization import normalize_ap
 from .average_precision import attach_pairs, similarity_fns
 
@@ -165,11 +165,10 @@ def average_precision(
         raise ValueError(
             f"The multilabel column conflicts with an AP result: {multilabel_col}"
         )
-    meta, feats, columns, rules = prepare_pipeline_input(
-        meta, feats, pos_sameby, pos_diffby, neg_sameby, neg_diffby
+    meta, feats, rules = prepare_pipeline_input(
+        meta, feats, pos_sameby, pos_diffby, neg_sameby, neg_diffby, distance=distance
     )
     pos_sameby, pos_diffby, neg_sameby, neg_diffby = rules
-    validate_pipeline_input(meta, feats, columns, distance=distance)
     distance_fn, similarity = similarity_fns(
         fastap, backend, feats, distance, batch_size, progress_bar, max_workers
     )

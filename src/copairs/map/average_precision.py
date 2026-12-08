@@ -13,7 +13,7 @@ from copairs._backend import backend_module
 from copairs.matching import UnpairedException, find_pairs
 from copairs._numba_cache import launch
 
-from .filter import prepare_pipeline_input, validate_pipeline_input
+from .filter import prepare_pipeline_input
 from .normalization import normalize_ap
 
 logger = logging.getLogger("copairs")
@@ -410,11 +410,10 @@ def average_precision(
     """
     fastap = backend_module(backend)
 
-    meta, feats, columns, rules = prepare_pipeline_input(
-        meta, feats, pos_sameby, pos_diffby, neg_sameby, neg_diffby
+    meta, feats, rules = prepare_pipeline_input(
+        meta, feats, pos_sameby, pos_diffby, neg_sameby, neg_diffby, distance=distance
     )
     pos_sameby, pos_diffby, neg_sameby, neg_diffby = rules
-    validate_pipeline_input(meta, feats, columns, distance=distance)
 
     # Get the distance function for similarity calculations (e.g., cosine),
     # and the pairs' function that recomputes the same similarities

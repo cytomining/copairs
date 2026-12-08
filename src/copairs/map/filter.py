@@ -70,8 +70,18 @@ def flatten_str_list(*args):
     return list(dict.fromkeys(columns))
 
 
-def prepare_pipeline_input(meta: pd.DataFrame, feats: np.ndarray, *rules):
-    """Resolve pair rules and apply their combined row filter to both inputs."""
+def prepare_pipeline_input(
+    meta: pd.DataFrame,
+    feats: np.ndarray,
+    *rules,
+    distance: str | Callable = "cosine",
+):
+    """Resolve pair rules, apply their combined row filter and validate the inputs.
+
+    Returns the filtered metadata and features, and each rule's resolved columns.
+    The filtered inputs are validated as :func:`validate_pipeline_input` does for
+    ``distance``.
+    """
     feats = np.asarray(feats)
     if feats.ndim == 0:
         raise ValueError("features must be a 2D matrix with at least one column.")
@@ -90,8 +100,11 @@ def prepare_pipeline_input(meta: pd.DataFrame, feats: np.ndarray, *rules):
     if queries:
         keep = _filter_positions(meta, queries)
         meta = meta.iloc[keep]
-        feats = feats[keep]
-    return meta, feats, columns, resolved_rules
+        # keep is sorted and unique: as many positions as rows is every row in order.
+        if len(keep) < len(feats):
+            feats = feats[keep]
+    validate_pipeline_input(meta, feats, columns, distance=distance)
+    return meta, feats, resolved_rules
 
 
 def evaluate_and_filter(

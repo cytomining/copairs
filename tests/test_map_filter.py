@@ -5,7 +5,11 @@ import pandas as pd
 import pytest
 
 from tests.helpers import simulate_random_dframe
-from copairs.map.filter import evaluate_and_filter, validate_pipeline_input
+from copairs.map.filter import (
+    evaluate_and_filter,
+    prepare_pipeline_input,
+    validate_pipeline_input,
+)
 
 SEED = 0
 
@@ -69,3 +73,23 @@ def test_validate_pipeline_input_accepts_a_dataframe_of_features():
     validate_pipeline_input(meta, feats, ["compound"])
     with pytest.raises(ValueError, match="infinite"):
         validate_pipeline_input(meta, feats.replace(1.0, np.inf), ["compound"])
+
+
+def test_prepare_pipeline_input_filters_and_validates_the_selected_rows():
+    """Gather features only when a query drops rows; validate what remains."""
+    meta = pd.DataFrame({"g": list("aabb"), "p": [1, 2, 1, 2]})
+    feats = np.arange(1.0, 9.0).reshape(4, 2)
+
+    kept_meta, kept, rules = prepare_pipeline_input(meta, feats, ["g", "p > 0"], "g")
+    assert kept is feats and len(kept_meta) == 4
+    assert rules == [["g", "p"], "g"]
+
+    subset_meta, subset, _ = prepare_pipeline_input(meta, feats, ["g", "p > 1"])
+    assert subset_meta.index.tolist() == [1, 3]
+    np.testing.assert_array_equal(subset, feats[[1, 3]])
+
+    feats[0] = 0
+    prepare_pipeline_input(meta, feats, ["g", "p > 1"])
+    with pytest.raises(ValueError, match="zero-norm"):
+        prepare_pipeline_input(meta, feats, ["g", "p > 0"])
+    prepare_pipeline_input(meta, feats, ["g", "p > 0"], distance="euclidean")
