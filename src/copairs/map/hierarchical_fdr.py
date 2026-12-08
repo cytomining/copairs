@@ -165,10 +165,11 @@ def apply_hierarchical_fdr_correction(
         {
             "stage1_p_value": family_p,
             "stage1_corrected_p_value": family_adjusted,
-            "stage1_significant": pd.array(selected_families, dtype="boolean"),
+            "stage1_significant": pd.arrays.BooleanArray(
+                selected_families, (~tested_families).to_numpy()
+            ),
         }
     )
-    stage1.loc[~tested_families, "stage1_significant"] = pd.NA
     stage1_by_row = map_scores[hierarchical_by].join(stage1, on=hierarchical_by)
     map_scores[stage1.columns] = stage1_by_row[stage1.columns]
 
