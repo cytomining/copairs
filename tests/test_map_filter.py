@@ -117,6 +117,18 @@ def test_queries_may_name_another_column_in_a_string_constant():
     assert filtered.index.tolist() == [0, 1]
 
 
+def test_prepare_pipeline_input_resolves_plain_and_queried_matching_columns():
+    """Retain a match column once per rule and apply its filter to both inputs."""
+    meta = pd.DataFrame({"plate": [1, 0, 1], "group": ["a", "drop", "b"]})
+    feats = np.eye(3)
+    filtered, selected, rules = prepare_pipeline_input(
+        meta, feats, ["plate", "plate > 0", "group"], [], [], ["plate"]
+    )
+    assert filtered.index.tolist() == [0, 2]
+    np.testing.assert_array_equal(selected, feats[[0, 2]])
+    assert rules == [["plate", "group"], [], [], ["plate"]]
+
+
 def test_validate_pipeline_input_accepts_a_dataframe_of_features():
     """Inspect DataFrame features positionally, with scalar validity checks."""
     meta = pd.DataFrame({"compound": ["a", "b"]})

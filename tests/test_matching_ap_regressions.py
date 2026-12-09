@@ -207,10 +207,9 @@ def test_ap_queries_match_manual_filtering_and_permutation(multi, query):
 
 
 @pytest.mark.parametrize("columns", [["plate == 1", "plate"], ["plate", "plate == 1"]])
-def test_duplicate_query_columns_fail_independent_of_order(columns):
-    """A plain matching column and its query form are consistently rejected."""
-    with pytest.raises(ValueError, match="Duplicate queries for column: plate"):
-        extract_filters(columns, pd.Index(["plate"]))
+def test_plain_and_queried_matching_column_resolve_independent_of_order(columns):
+    """Filter and match on the same metadata column in either order."""
+    assert extract_filters(columns, pd.Index(["plate"])) == (["plate == 1"], ["plate"])
 
 
 def test_concurrent_matching_uses_independent_connections():

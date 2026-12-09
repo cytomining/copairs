@@ -125,14 +125,14 @@ def prepare_pipeline_input(
         raise ValueError("Metadata and features must have the same number of rows.")
 
     queries, resolved = _resolve_columns(flatten_str_list(*rules), meta.columns)
-    columns = list(itertools.chain.from_iterable(resolved.values()))
+    columns = flatten_str_list(*resolved.values())
     resolved_rules = []
     for rule in rules:
         if isinstance(rule, str):
             names = resolved[rule]
             resolved_rules.append(names[0] if len(names) == 1 else names)
         else:
-            resolved_rules.append([name for spec in rule for name in resolved[spec]])
+            resolved_rules.append(flatten_str_list(*(resolved[spec] for spec in rule)))
     if queries:
         keep = _filter_positions(meta, queries)
         meta = meta.iloc[keep]
@@ -202,7 +202,7 @@ def extract_filters(
         - If duplicate queries are found for the same metadata column.
     """
     queries, resolved = _resolve_columns(columns, df_columns)
-    return queries, list(itertools.chain.from_iterable(resolved.values()))
+    return queries, flatten_str_list(*resolved.values())
 
 
 # Keep quoted values and backticked column names intact while finding operators.
@@ -250,7 +250,7 @@ def _query_columns(expression, df_columns):
 
 
 def _resolve_columns(columns, df_columns):
-    seen = set()
+    queried = set()
     queries = []
     resolved = {}
     for spec in dict.fromkeys(columns):
@@ -261,10 +261,10 @@ def _resolve_columns(columns, df_columns):
             if not names:
                 raise ValueError(f"Invalid query or metadata column name: {spec}")
             queries.append(spec)
-        for name in names:
-            if name in seen:
-                raise ValueError(f"Duplicate queries for column: {name}")
-            seen.add(name)
+            for name in names:
+                if name in queried:
+                    raise ValueError(f"Duplicate queries for column: {name}")
+                queried.add(name)
         resolved[spec] = names
     return queries, resolved
 
