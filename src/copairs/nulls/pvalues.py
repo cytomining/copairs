@@ -23,8 +23,10 @@ from copairs.nulls.common import (
     progress,
     chunk_size,
     resolve_seed,
+    score_vector,
     tie_thresholds,
     check_null_size,
+    check_max_workers,
 )
 from copairs.nulls.backend import (
     resolve_backend,
@@ -43,12 +45,6 @@ def _count_ge_host(null, thr, ptr, counts):
         q = np.searchsorted(thr[lo:hi], null[c], side="right")
         hist = np.bincount(q, minlength=hi - lo + 1)
         counts[lo:hi] += np.cumsum(hist[::-1])[::-1][1:]
-
-
-def _check_max_workers(max_workers: int | None) -> None:
-    """Raise ValueError unless ``max_workers`` is None or a positive integer."""
-    if max_workers is not None and (int(max_workers) != max_workers or max_workers < 1):
-        raise ValueError(f"max_workers must be a positive integer, got {max_workers}")
 
 
 class _Steps(NamedTuple):
@@ -77,12 +73,16 @@ def _prepare(
     """
     thr = tie_thresholds(scores)
     conf_ix = np.asarray(conf_ix, dtype=np.int64)
+    if conf_ix.ndim != 1:
+        raise ValueError("conf_ix must be a one-dimensional array")
     if len(conf_ix) and (conf_ix.min() < 0 or conf_ix.max() >= len(confs)):
         raise ValueError(f"conf_ix must index the {len(confs)} rows of confs")
     null_size = check_null_size(null_size)
-    _check_max_workers(max_workers)
+    max_workers = check_max_workers(max_workers)
     backend = resolve_backend(backend, "ap_nulls")
     plan = null_plan(confs, resolve_seed(seed))
+    if null_size == 0:
+        return thr, conf_ix, null_size, None
     if backend == "cuda":
         cuda = _import_cuda_backend()
         sample = partial(cuda.ap_nulls, dtype=np.float64)
@@ -123,7 +123,8 @@ def ap_pvalues(
     Parameters
     ----------
     scores : np.ndarray
-        Observed AP scores. NaN observations return NaN p-values.
+        Observed AP scores, as a vector or a column vector. NaN observations
+        and ``null_size=0`` return NaN p-values.
     conf_ix : np.ndarray
         Row of ``confs`` holding each score's ``(num_pos, total)`` configuration.
     confs : np.ndarray
@@ -143,11 +144,14 @@ def ap_pvalues(
         on). The Numba backend uses Numba's threads (``NUMBA_NUM_THREADS`` or
         ``numba.set_num_threads``). P-values do not depend on the threads.
     """
+    scores = score_vector(scores)
     if len(conf_ix) != len(scores):
         raise ValueError(f"{len(scores)} scores but {len(conf_ix)} conf_ix")
     thr, conf_ix, null_size, steps = _prepare(
         scores, conf_ix, confs, null_size, seed, backend, budget_bytes, max_workers
     )
+    if null_size == 0:
+        return np.full(len(scores), np.nan)
     order = np.lexsort((thr, conf_ix))
     thr = thr[order]
     ptr = np.searchsorted(conf_ix[order], np.arange(len(confs) + 1))
@@ -221,12 +225,14 @@ def map_pvalues(
     so the group null at sample ``j`` is
     ``sum_e conf_cnt[e] * AP_{conf_ix[e]}(j) / sum_e conf_cnt[e]`` and
     ``p_g = (1 + #{null_g >= thr_g}) / (null_size + 1)``, with ``thr_g`` from
-    :func:`tie_thresholds`. NaN observations return NaN p-values. Counts must
+    :func:`tie_thresholds`. NaN observations and ``null_size=0`` return NaN
+    p-values. Counts must
     be non-negative, and every group needs at least one member. Other
     parameters are those of :func:`ap_pvalues`.
     """
     ptr = np.asarray(ptr, dtype=np.int64)
     conf_cnt = np.asarray(conf_cnt, dtype=np.int64)
+    map_scores = score_vector(map_scores)
     if len(conf_cnt) != len(conf_ix):
         raise ValueError(f"{len(conf_ix)} conf_ix but {len(conf_cnt)} conf_cnt")
     if (
@@ -246,13 +252,11 @@ def map_pvalues(
         raise ValueError(
             f"{len(map_scores)} mAP scores but {len(ptr) - 1} groups in ptr"
         )
-    # Each group supplies one score, including when passed as a column vector.
-    map_scores = np.asarray(map_scores).reshape(len(map_scores))
     thr, conf_ix, null_size, steps = _prepare(
         map_scores, conf_ix, confs, null_size, seed, backend, budget_bytes, max_workers
     )
-    if len(thr) == 0:
-        return np.zeros(0, dtype=np.float64)
+    if null_size == 0 or len(thr) == 0:
+        return np.full(len(thr), np.nan)
     counts = np.zeros(len(thr), dtype=np.int64)
     # The chunk and the counts' workspace rows share the budget.
     chunk = chunk_size(null_size, len(confs) + _GROUP_WORK_ROWS, budget_bytes)

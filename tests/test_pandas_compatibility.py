@@ -7,7 +7,7 @@ import pytest
 from copairs.matching import find_pairs, find_pairs_multilabel
 
 
-def _check_multilabel_pairs(dframe, shared_label):
+def _check_multilabel_pairs(dframe, shared_label, *, disjoint_pairs=((0, 2), (1, 2))):
     """Check pairs, label counts, and input preservation for three profiles."""
     original = dframe.copy(deep=True)
     pairs, keys, counts = find_pairs_multilabel(dframe, ["labels"], [], "labels")
@@ -16,7 +16,7 @@ def _check_multilabel_pairs(dframe, shared_label):
     np.testing.assert_array_equal(counts, [1])
 
     pairs = find_pairs_multilabel(dframe, [], ["labels"], "labels")
-    assert set(map(tuple, pairs)) == {(0, 2), (1, 2)}
+    assert set(map(tuple, pairs)) == set(disjoint_pairs)
     pd.testing.assert_frame_equal(dframe, original)
 
 
@@ -72,15 +72,15 @@ def test_nullable_label_arrays(dtype):
 
 
 @pytest.mark.parametrize(
-    "missing",
+    "labels, disjoint_pairs",
     [
-        pytest.param(None, id="none"),
-        pytest.param(np.nan, id="nan"),
-        pytest.param(pd.NA, id="pd-na"),
-        pytest.param([], id="empty-list"),
+        pytest.param(None, (), id="none"),
+        pytest.param(np.nan, (), id="nan"),
+        pytest.param(pd.NA, (), id="pd-na"),
+        pytest.param([], ((0, 2), (1, 2)), id="empty-list"),
     ],
 )
-def test_missing_or_empty_label_cells(missing):
-    """Preserve existing SQL behavior for missing and empty multilabel cells."""
-    dframe = pd.DataFrame({"labels": [["a"], ["a"], missing]})
-    _check_multilabel_pairs(dframe, "a")
+def test_missing_or_empty_label_cells(labels, disjoint_pairs):
+    """An explicit empty list can establish disjointness with a known list."""
+    dframe = pd.DataFrame({"labels": [["a"], ["a"], labels]})
+    _check_multilabel_pairs(dframe, "a", disjoint_pairs=disjoint_pairs)

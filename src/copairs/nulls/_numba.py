@@ -99,6 +99,8 @@ def count_ge(null, thr, ptr, counts):
     """
     null = np.ascontiguousarray(null)
     ptr = np.asarray(ptr, dtype=np.int64)
+    if len(ptr) == 1:
+        return
     rows = np.arange(len(ptr) - 1, dtype=np.int64)
     max_bins = max(2, _HIST_BYTES // 8)
     batches = [(0, len(rows))]

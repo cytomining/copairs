@@ -53,6 +53,7 @@ nav:
       - AP Performance: ap-performance.md
       - GPU Acceleration: cuda.md
   - Migrating to 0.7.0: migration-0.7.0.md
+  - Upcoming release changes: release-next.md
   - Migrating to 0.6.0: migration-0.6.0.md
   - 0.6.0 Real-Data Comparisons: release-0.6.0.md
   - Examples:

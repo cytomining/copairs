@@ -22,6 +22,16 @@ TIE_TOL = 1e-10
 TIE_ULPS = 8
 
 
+def score_vector(scores) -> np.ndarray:
+    """Return one score per row from a vector or a column vector."""
+    scores = np.asarray(scores)
+    if scores.ndim == 2 and scores.shape[1] == 1:
+        return scores[:, 0]
+    if scores.ndim != 1:
+        raise ValueError("scores must be a one-dimensional array or a column vector")
+    return scores
+
+
 def tie_thresholds(scores) -> np.ndarray:
     """float64 ``scores - tol``; null values at or above a threshold count.
 
@@ -41,16 +51,36 @@ def resolve_seed(seed: int | None) -> int:
 
     Raises unless ``seed`` is ``None`` or in ``[0, 2**64)`` (:func:`check_seed`).
     """
-    check_seed(seed)
+    seed = check_seed(seed)
     if seed is None:
         return int(np.random.SeedSequence().entropy % 2**64)
-    return int(seed)
+    return seed
 
 
-def check_seed(seed: int | None) -> None:
-    """Raise unless ``seed`` is ``None`` or a Philox seed, an integer in ``[0, 2**64)``."""
-    if seed is not None and (int(seed) != seed or not 0 <= seed < 2**64):
-        raise ValueError(f"seed must be an integer in [0, 2**64), got {seed}")
+def _check_integer(value, message: str, *, low: int, high: int | None = None) -> int:
+    """Return ``value`` as an int in ``[low, high)``, unbounded above for no ``high``.
+
+    Raises ValueError with ``message.format(value)`` for booleans, objects
+    without ``__index__`` and integers out of range.
+    """
+    try:
+        if isinstance(value, (bool, np.bool_)):
+            raise TypeError
+        integer = integer_index(value)
+        if integer < low or (high is not None and integer >= high):
+            raise ValueError
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(message.format(value)) from None
+    return integer
+
+
+def check_seed(seed: int | None) -> int | None:
+    """Return ``None`` or a validated Philox seed in ``[0, 2**64)``."""
+    if seed is None:
+        return None
+    return _check_integer(
+        seed, "seed must be an integer in [0, 2**64), got {}", low=0, high=2**64
+    )
 
 
 def stream_key(seed: int, obj, suffix: str = "") -> tuple[np.uint64, np.uint64]:
@@ -65,22 +95,22 @@ def check_max_workers(max_workers):
     """Validate concurrency before dispatch, including scores-only calls."""
     if max_workers is None:
         return None
-    try:
-        if isinstance(max_workers, (bool, np.bool_)):
-            raise TypeError
-        workers = integer_index(max_workers)
-        if workers <= 0:
-            raise ValueError
-    except (TypeError, ValueError, OverflowError):
-        raise ValueError("max_workers must be a positive integer or None") from None
-    return workers
+    return _check_integer(
+        max_workers, "max_workers must be a positive integer or None", low=1
+    )
 
 
 def check_null_size(null_size: int) -> int:
     """Return ``null_size`` as an int; raise unless it is a non-negative integer."""
-    if int(null_size) != null_size or null_size < 0:
-        raise ValueError(f"null_size must be a non-negative integer, got {null_size}")
-    return int(null_size)
+    try:
+        size = int(null_size)
+        if isinstance(null_size, (bool, np.bool_)) or size != null_size or size < 0:
+            raise ValueError
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(
+            f"null_size must be a non-negative integer, got {null_size}"
+        ) from None
+    return size
 
 
 def chunk_size(null_size: int, rows: int, budget_bytes: int) -> int:

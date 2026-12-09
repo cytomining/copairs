@@ -13,7 +13,7 @@ from copairs._backend import backend_module
 from copairs.matching import UnpairedException, find_pairs
 from copairs._numba_cache import launch
 
-from .filter import flatten_str_list, evaluate_and_filter, validate_pipeline_input
+from .filter import _validate_angular_rows, prepare_pipeline_input
 from .normalization import normalize_ap
 
 logger = logging.getLogger("copairs")
@@ -269,7 +269,7 @@ def build_rank_lists(
 
 def average_precision(
     meta: pd.DataFrame,
-    feats: pd.DataFrame,
+    feats: np.ndarray,
     pos_sameby: List[str],
     pos_diffby: List[str],
     neg_sameby: List[str],
@@ -298,7 +298,9 @@ def average_precision(
 
     feats : np.ndarray
         Feature matrix representing the profiles, where rows correspond to profiles
-        and columns to features.
+        and columns to features. Values must be finite. For rows used in a pair,
+        cosine and absolute cosine require nonzero rows and correlation requires
+        nonconstant rows.
 
     pos_sameby : list
         Metadata columns used to define positive pairs. Two profiles are considered a
@@ -354,8 +356,8 @@ def average_precision(
         drop them with ``frame.attrs.pop("copairs_pairs")``.
 
     backend : {"numpy", "numba", "cuda"}
-        The default ``"numpy"`` has no optional dependencies and gives the
-        APs of earlier copairs releases. ``"numba"`` (install
+        The default ``"numpy"`` computes similarities in batches and has no
+        optional dependencies. ``"numba"`` (install
         ``copairs[numba]``) computes similarities with parallel kernels for
         cosine, abs_cosine, correlation, euclidean, manhattan and chebyshev.
         Other distances use NumPy functions, as do euclidean, manhattan and
@@ -364,9 +366,9 @@ def average_precision(
         positives and normalized AP from a harmonic-number table.
         Given the same similarities, its APs match ``"numpy"`` to float64
         rounding. The kernels' similarities match
-        to float32 rounding, so near-ties can rank differently, and they are
-        computed in float64, so float32 rows whose norms overflow float32 get
-        their actual similarity. The kernels take all pairs at once:
+        to float32 rounding, so near-ties can rank differently. Both backends
+        rescale rows when the norm calculation would overflow or underflow.
+        The kernels take all pairs at once:
         ``batch_size`` and ``progress_bar`` apply only to NumPy similarities.
         ``"cuda"`` (install ``copairs[gpu]``; needs a CUDA GPU, else
         RuntimeError) computes the kernels' similarities and AP on the GPU,
@@ -407,21 +409,19 @@ def average_precision(
     - Negative Pair Rules:
         * Negative pairs are defined by `neg_diffby` (profiles differ in these metadata values)
           and optionally constrained by `neg_sameby` (profiles share these metadata values if specified).
+
+    A comparison such as ``"plate == 1"`` or a membership test such as
+    ``"plate in [1, 2]"`` in a pair rule filters both inputs before either
+    pair set is built. The rule then uses the column ``plate``. A comparison
+    may involve one column and constants; comparing two columns raises a
+    ``ValueError``. Copairs combines filters from all four rules with AND.
     """
     fastap = backend_module(backend)
 
-    # Combine all metadata columns needed for pair definitions
-    columns = flatten_str_list(pos_sameby, pos_diffby, neg_sameby, neg_diffby)
-
-    # Validate and filter metadata to ensure the required columns are present and usable
-    meta, columns = evaluate_and_filter(meta, columns)
-    validate_pipeline_input(meta, feats, columns)
-
-    # Get the distance function for similarity calculations (e.g., cosine),
-    # and the pairs' function that recomputes the same similarities
-    similarity_fn, similarity = similarity_fns(
-        fastap, backend, feats, distance, batch_size, progress_bar, max_workers
+    meta, feats, rules = prepare_pipeline_input(
+        meta, feats, pos_sameby, pos_diffby, neg_sameby, neg_diffby, distance=None
     )
+    pos_sameby, pos_diffby, neg_sameby, neg_diffby = rules
 
     # Reset metadata index for consistent indexing
     meta = meta.reset_index(drop=True).copy()
@@ -439,6 +439,11 @@ def average_precision(
     neg_pairs = find_pairs(meta, sameby=neg_sameby, diffby=neg_diffby)
     if len(neg_pairs) == 0:
         raise UnpairedException("Unable to find negative pairs.")
+
+    _validate_angular_rows(feats, distance, pos_pairs, neg_pairs)
+    similarity_fn, similarity = similarity_fns(
+        fastap, backend, feats, distance, batch_size, progress_bar, max_workers
+    )
 
     # Compute similarities for positive pairs
     logger.info("Computing positive similarities...")
@@ -470,6 +475,7 @@ def average_precision(
     logger.info("Creating result DataFrame...")
     meta["n_pos_pairs"] = 0
     meta["n_total_pairs"] = 0
+    meta["average_precision"] = np.nan
     meta.loc[paired_ix, "average_precision"] = ap_scores
     meta.loc[paired_ix, "n_pos_pairs"] = null_confs[:, 0]
     meta.loc[paired_ix, "n_total_pairs"] = null_confs[:, 1]

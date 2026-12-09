@@ -1,5 +1,8 @@
 """Tests for the replicating module."""
 
+import numpy as np
+import pandas as pd
+import pytest
 from numpy.random import default_rng
 
 from copairs import Matcher
@@ -8,6 +11,7 @@ from copairs.replicating import (
     corr_from_pairs,
     correlation_test,
     corr_between_replicates,
+    correlation_test_from_pairs,
 )
 
 SEED = 0
@@ -32,6 +36,41 @@ def test_correlation_test():
     result.percent_score_left()
     result.percent_score_right()
     result.percent_score_both()
+
+
+@pytest.mark.parametrize(("override", "width"), [(None, 4), (10, 10)])
+def test_correlation_tests_agree_on_null_sample_width(override, width):
+    """Generated and precomputed null pairs use the same sample width."""
+    sameby = ["compound", "dose"]
+    diffby = ["plate"]
+    profiles_per_group = 5
+    n_samples = 12
+    meta = pd.DataFrame(
+        {
+            "compound": np.repeat(["a", "b", "c"], profiles_per_group),
+            "dose": np.repeat([1, 2, 3], profiles_per_group),
+            "plate": np.tile(np.arange(profiles_per_group), 3),
+        }
+    )
+    feats = default_rng(SEED).normal(size=(len(meta), 6))
+    matcher = Matcher(meta, sameby + diffby, seed=0)
+    observed_pairs = matcher.get_all_pairs(sameby, diffby, original_index=False)
+    null_pairs = [
+        matcher.sample_null_pair(sameby + diffby) for _ in range(n_samples * width)
+    ]
+    stats, n_profiles = corr_between_replicates(feats, meta, sameby, diffby, False)
+    assert n_profiles == 5
+    np.testing.assert_array_equal(stats["count"], [10, 10, 10])
+
+    kwargs = {} if override is None else {"null_pairs_per_sample": override}
+    generated = correlation_test(
+        feats, meta, sameby, diffby, n_samples, False, **kwargs
+    )
+    precomputed = correlation_test_from_pairs(
+        feats, observed_pairs, null_pairs, sameby, False, **kwargs
+    )
+    assert len(precomputed.null_dist) == n_samples
+    np.testing.assert_array_equal(generated.null_dist, precomputed.null_dist)
 
 
 def test_corr_from_pairs():

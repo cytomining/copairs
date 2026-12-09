@@ -1,10 +1,16 @@
 """Tests data filtering by query."""
 
 import numpy as np
+import pandas as pd
 import pytest
 
+import copairs.map.filter as map_filter
 from tests.helpers import simulate_random_dframe
-from copairs.map.filter import evaluate_and_filter
+from copairs.map.filter import (
+    evaluate_and_filter,
+    prepare_pipeline_input,
+    validate_pipeline_input,
+)
 
 SEED = 0
 
@@ -50,3 +56,154 @@ def test_empty_result_from_valid_query(mock_dataframe):
     with pytest.raises(ValueError) as excinfo:
         evaluate_and_filter(mock_dataframe, ['p == "p4"'])
     assert "No data matched the query" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("expression", ["`plate id` in [1, 3]", "2 != `plate id`"])
+def test_queries_resolve_membership_and_right_hand_columns(expression):
+    """Membership and reversed comparisons keep the named matching column."""
+    meta = pd.DataFrame({"plate id": [1, 2, 3], "compound": ["a", "b", "c"]})
+    filtered, columns = evaluate_and_filter(meta, [expression, "compound"])
+    assert columns == ["plate id", "compound"]
+    assert filtered.index.tolist() == [0, 2]
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "a != b",
+        "b == a",
+        "0 < a < b",
+        "`a` >= `b`",
+        "a in [1] and a == b",
+        "a in b",
+        "a not in b",
+        "a + b > 1",
+        "a > 1 + b",
+        "(a - b) == 0",
+        "(a & b) == 0",
+        "(a | b) == 0",
+        "a == (b & 1)",
+    ],
+)
+def test_queries_comparing_two_columns_are_rejected(expression):
+    """Only the first column would be checked for missing values, so refuse."""
+    meta = pd.DataFrame({"a": [1, 1, 2, 2], "b": [1.0, np.nan, 3.0, 2.0]})
+    with pytest.raises(ValueError, match="one column with constants"):
+        prepare_pipeline_input(meta, np.eye(4), [expression], [], [], ["a"])
+    with pytest.raises(ValueError, match="one column with constants"):
+        evaluate_and_filter(meta, [expression])
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("a > 1 and b < 3", ["a", "b"]),
+        ("a == 1 & b == 2", ["a", "b"]),
+        ("(a == 1) | (b == 2)", ["a", "b"]),
+        ("a in [1, 2]", ["a"]),
+        ("not (a == 1)", ["a"]),
+        ("a == 1 and flag", ["a", "flag"]),
+    ],
+)
+def test_queries_may_compare_different_columns_in_separate_clauses(
+    expression, expected
+):
+    """Boolean operators separate clauses; each clause names one column."""
+    meta = pd.DataFrame(
+        {
+            "a": [1, 1, 2, 2],
+            "b": [1.0, 2.0, 3.0, 2.0],
+            "flag": [True, False, True, False],
+        }
+    )
+    _, columns = evaluate_and_filter(meta, [expression])
+    assert columns == expected
+
+
+def test_queries_may_name_another_column_in_a_string_constant():
+    """A quoted column name is a constant, not a second column."""
+    meta = pd.DataFrame({"a": ["b", "b", "c"], "b": [1, 2, 3]})
+    filtered, columns = evaluate_and_filter(meta, ["a == 'b'"])
+    assert columns == ["a"]
+    assert filtered.index.tolist() == [0, 1]
+
+
+def test_query_keywords_are_columns_only_when_backticked():
+    """Resolve a backticked keyword and ignore keywords used as operators."""
+    meta = pd.DataFrame({"a": [1, 2, 2], "not": [1, 1, 1], "in": [1, 1, 2]})
+    filtered, columns = evaluate_and_filter(meta, ["a not in [1] and `in` == 1"])
+    assert columns == ["a", "in"]
+    assert filtered.index.tolist() == [1]
+
+
+def test_prepare_pipeline_input_resolves_plain_and_queried_matching_columns():
+    """Retain a match column once per rule and apply its filter to both inputs."""
+    meta = pd.DataFrame({"plate": [1, 0, 1], "group": ["a", "drop", "b"]})
+    feats = np.eye(3)
+    filtered, selected, rules = prepare_pipeline_input(
+        meta, feats, ["plate", "plate > 0", "group"], [], [], ["plate"]
+    )
+    assert filtered.index.tolist() == [0, 2]
+    np.testing.assert_array_equal(selected, feats[[0, 2]])
+    assert rules == [["plate", "group"], [], [], ["plate"]]
+
+
+def test_validate_pipeline_input_accepts_a_dataframe_of_features():
+    """Inspect DataFrame features positionally, with scalar validity checks."""
+    meta = pd.DataFrame({"compound": ["a", "b"]})
+    feats = pd.DataFrame([[0.0, 1.0], [1.0, 0.0]])
+    validate_pipeline_input(meta, feats, ["compound"])
+    with pytest.raises(ValueError, match="infinite"):
+        validate_pipeline_input(meta, feats.replace(1.0, np.inf), ["compound"])
+
+
+def test_validate_pipeline_input_checks_the_metric_only_when_given():
+    """Zero and constant rows are valid for a validation without a metric."""
+    meta = pd.DataFrame({"g": ["a", "b", "c"]})
+    zero = np.array([[0.0, 0.0], [1.0, 2.0], [3.0, 1.0]])
+    constant = np.array([[2.0, 2.0], [1.0, 2.0], [3.0, 1.0]])
+    for feats in (zero, constant):
+        validate_pipeline_input(meta, feats, ["g"])
+        validate_pipeline_input(meta, feats, ["g"], distance="euclidean")
+    with pytest.raises(ValueError, match="zero-norm"):
+        validate_pipeline_input(meta, zero, ["g"], distance="cosine")
+    with pytest.raises(ValueError, match="constant"):
+        validate_pipeline_input(meta, constant, ["g"], distance="correlation")
+
+
+def test_prepare_pipeline_input_filters_and_validates_the_selected_rows():
+    """Gather features only when a query drops rows; validate what remains."""
+    meta = pd.DataFrame({"g": list("aabb"), "p": [1, 2, 1, 2]})
+    feats = np.arange(1.0, 9.0).reshape(4, 2)
+
+    kept_meta, kept, rules = prepare_pipeline_input(meta, feats, ["g", "p > 0"], "g")
+    assert kept is feats and len(kept_meta) == 4
+    assert rules == [["g", "p"], "g"]
+
+    subset_meta, subset, _ = prepare_pipeline_input(meta, feats, ["g", "p > 1"])
+    assert subset_meta.index.tolist() == [1, 3]
+    np.testing.assert_array_equal(subset, feats[[1, 3]])
+
+    feats[0] = 0
+    prepare_pipeline_input(meta, feats, ["g", "p > 1"])
+    with pytest.raises(ValueError, match="zero-norm"):
+        prepare_pipeline_input(meta, feats, ["g", "p > 0"])
+    prepare_pipeline_input(meta, feats, ["g", "p > 0"], distance="euclidean")
+
+
+def test_validate_pipeline_input_reports_non_finite_features_in_any_block(monkeypatch):
+    """Check features block by block; a NaN anywhere still wins over an infinity."""
+    monkeypatch.setattr(map_filter, "_FINITE_BLOCK", 4)  # two rows per block
+    meta = pd.DataFrame({"g": list("abcdef")})
+    feats = np.arange(1.0, 13.0).reshape(6, 2)
+    validate_pipeline_input(meta, feats, ["g"])
+
+    nan_after_inf = feats.copy()
+    nan_after_inf[0, 0], nan_after_inf[5, 1] = np.inf, np.nan
+    with pytest.raises(ValueError, match="null values"):
+        validate_pipeline_input(meta, nan_after_inf, ["g"])
+    only_inf = feats.copy()
+    only_inf[5, 0] = -np.inf
+    with pytest.raises(ValueError, match="infinite values"):
+        validate_pipeline_input(meta, only_inf, ["g"])
+    validate_pipeline_input(meta, feats.astype(int), ["g"])

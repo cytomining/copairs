@@ -4,9 +4,7 @@ Cosine-type metrics normalize each profile once and then take one dot
 product per pair, instead of gathering and normalizing both rows of every
 pair. Normalization and dot products run in float64 and results are returned
 as float32, like ``copairs.compute.get_similarity_fn``; results match it to
-float32 rounding, not bitwise. One exception: the generic functions compute in
-the input's precision, so float32 rows whose norms overflow float32 (entries
-around 1e19 and up) get similarity 0 or NaN there and their actual value here.
+float32 rounding, not bitwise.
 """
 
 from typing import Callable
@@ -14,6 +12,7 @@ from typing import Callable
 import numba
 import numpy as np
 
+from copairs._angular import unit_rows, center_rows
 from copairs._numba_cache import launch
 from copairs.fastap.ranking import index_pairs
 
@@ -38,19 +37,15 @@ def _unit_rows(
     if dtype is None:
         dtype = np.float64 if feats.dtype == np.float64 else np.float32
     out = np.empty(feats.shape, dtype=dtype)
-    with np.errstate(divide="ignore", invalid="ignore"):
+    with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
         for start in range(0, len(feats), _ROW_BLOCK):
-            x = np.asarray(feats[start : start + _ROW_BLOCK], dtype=np.float64)
-            if center:
-                x = x - x.mean(axis=1, keepdims=True)
-            norms = np.linalg.norm(x, axis=1, keepdims=True)
-            if strict and not np.isfinite(norms).all():
-                raise ValueError("non-finite features; clean them first")
-            if strict and (norms == 0).any():
-                raise ValueError(
-                    "zero-norm feature vector; cosine similarity is undefined"
-                )
-            out[start : start + _ROW_BLOCK] = x / norms
+            block = feats[start : start + _ROW_BLOCK]
+            if not center or block.dtype.kind not in "iu":
+                block = block.astype(np.float64, copy=False)
+            x = center_rows(block) if center and block.shape[1] else block
+            out[start : start + _ROW_BLOCK] = unit_rows(
+                x, block, center=center, strict=strict
+            )
     return out
 
 
@@ -177,11 +172,12 @@ def kernel_rows(feats: np.ndarray, metric) -> tuple[np.ndarray, int] | None:
         exact_limit = 2**53
         if int(feats.max()) > exact_limit or int(feats.min()) < -exact_limit:
             return None
-    if feats.dtype not in (np.float32, np.float64):
+    if metric != "correlation" and feats.dtype not in (np.float32, np.float64):
         feats = feats.astype(np.float64)
     if metric in MINKOWSKI_METRICS:
         return np.ascontiguousarray(feats), MINKOWSKI_METRICS.index(metric)
-    return np.ascontiguousarray(_unit_rows(feats, metric == "correlation")), -1
+    dtype = np.float32 if feats.dtype == np.float32 else np.float64
+    return np.ascontiguousarray(_unit_rows(feats, metric == "correlation", dtype)), -1
 
 
 def PairSimilarity(feats: np.ndarray, metric: str) -> Callable:

@@ -16,11 +16,18 @@ from copairs.matching import (
     find_pairs_multilabel,
 )
 
-from .filter import flatten_str_list, evaluate_and_filter, validate_pipeline_input
+from .filter import _validate_angular_rows, prepare_pipeline_input
 from .normalization import normalize_ap
 from .average_precision import attach_pairs, similarity_fns, _warn_no_positive_pairs
 
 logger = logging.getLogger("copairs")
+
+_AP_RESULT_COLUMNS = (
+    "average_precision",
+    "normalized_average_precision",
+    "n_pos_pairs",
+    "n_total_pairs",
+)
 
 
 def _columns(cols) -> list:
@@ -83,7 +90,7 @@ def _build_rank_lists_multi(pos_pairs, pos_sims, pos_counts, negs_for):
 
 def average_precision(
     meta: pd.DataFrame,
-    feats: pd.DataFrame,
+    feats: np.ndarray,
     pos_sameby: List[str],
     pos_diffby: List[str],
     neg_sameby: List[str],
@@ -102,6 +109,9 @@ def average_precision(
 
     Returns normalized_average_precision in addition to average_precision.
     Each row is one (profile, label) pair: the profile's AP for that label.
+    Rows follow input profile order and keep their index IDs from the pair data.
+    Comparisons in pair rules filter both inputs before matching, as in
+    :func:`copairs.map.average_precision`.
     The result omits profiles with no positive pairs under any label and
     logs a warning with their count when this occurs.
 
@@ -132,6 +142,10 @@ def average_precision(
 
     Parameters
     ----------
+    feats : np.ndarray
+        Finite feature matrix, with one row for each row of `meta`. For rows
+        used in a pair, cosine and absolute cosine require nonzero rows and
+        correlation requires nonconstant rows.
     backend : {"numpy", "numba", "cuda"}
         As in :func:`copairs.map.average_precision`. ``"numba"`` also matches
         pairs through an inverted label index (see
@@ -150,12 +164,14 @@ def average_precision(
     fastap = backend_module(backend)
     cpu = kernels("ap_cpu", backend)  # matching and APs, on the CPU under cuda
 
-    columns = flatten_str_list(pos_sameby, pos_diffby, neg_sameby, neg_diffby)
-    meta, columns = evaluate_and_filter(meta, columns)
-    validate_pipeline_input(meta, feats, columns)
-    distance_fn, similarity = similarity_fns(
-        fastap, backend, feats, distance, batch_size, progress_bar, max_workers
+    if multilabel_col in _AP_RESULT_COLUMNS:
+        raise ValueError(
+            f"The multilabel column conflicts with an AP result: {multilabel_col}"
+        )
+    meta, feats, rules = prepare_pipeline_input(
+        meta, feats, pos_sameby, pos_diffby, neg_sameby, neg_diffby, distance=None
     )
+    pos_sameby, pos_diffby, neg_sameby, neg_diffby = rules
     # Critical!, otherwise the indexing wont work
     meta = meta.reset_index(drop=True).copy()
 
@@ -177,6 +193,11 @@ def average_precision(
 
     logger.info("Dropping dups in negative pairs...")
     neg_pairs = _unique_pairs(neg_pairs)
+
+    _validate_angular_rows(feats, distance, pos_pairs, neg_pairs)
+    distance_fn, similarity = similarity_fns(
+        fastap, backend, feats, distance, batch_size, progress_bar, max_workers
+    )
 
     logger.info("Computing positive similarities...")
     pos_sims = distance_fn(feats, pos_pairs, batch_size)
@@ -203,10 +224,10 @@ def average_precision(
                 ),
                 "n_pos_pairs": num_pos,
                 "n_total_pairs": total,
-                "ix": ix,
                 multilabel_col: label_values,
             }
         )
+        profile = ix.astype(np.int64)
         row_key = label.astype(np.int32)
     else:
         logger.info("Computing AP per label...")
@@ -232,19 +253,16 @@ def average_precision(
                     "normalized_average_precision": normalized_scores,
                     "n_pos_pairs": null_confs_list[i][:, 0],
                     "n_total_pairs": null_confs_list[i][:, 1],
-                    "ix": ix_list[i],
                     multilabel_col: key,
                 }
             )
             results.append(result)
         results = pd.concat(results).reset_index(drop=True)
+        profile = np.concatenate(ix_list).astype(np.int64)
         row_key = np.repeat(
             np.arange(len(keys), dtype=np.int32), list(map(len, ix_list))
         )
-    # The merged frame keeps these rows' positions as its index, so row i of
-    # the AP frame is profile ix[i] for label keys[row_key[i]]: rows are
-    # ordered by label and then profile under either backend.
-    profile = results["ix"].to_numpy().astype(np.int64)
+    # Pair data uses label-major row IDs under either backend.
     pos_rows = _row_pairs(pos_pairs, pos_counts, profile, row_key)
     lone = None
     sameby, other = _columns(neg_sameby), _columns(neg_diffby)
@@ -258,8 +276,11 @@ def average_precision(
         else:
             cols = list(dict.fromkeys([multilabel_col, *sameby, *other]))
             lone = partial(_lone_pairs, meta[cols], multilabel_col, sameby, other, keys)
-    meta = meta.drop(multilabel_col, axis=1)
-    results = meta.merge(results, right_on="ix", left_index=True).drop("ix", axis=1)
+    meta = meta.drop(columns=[multilabel_col, *_AP_RESULT_COLUMNS], errors="ignore")
+    # Present each profile's labels together without renumbering the AP rows.
+    order = np.argsort(profile, kind="stable")
+    results = results.iloc[order]
+    results = meta.iloc[profile[order]].set_axis(results.index).join(results)
     results["n_pos_pairs"] = results["n_pos_pairs"].fillna(0).astype(np.uint32)
     results["n_total_pairs"] = results["n_total_pairs"].fillna(0).astype(np.uint32)
     pairs = {

@@ -9,8 +9,14 @@ from scipy.spatial.distance import _METRICS_NAMES as SCIPY_METRICS_NAMES
 from scipy.spatial.distance import cdist
 
 from copairs import nulls
+from copairs._angular import unit_rows, center_rows, rescaled_unit_rows
 from copairs._parallel import available_cpu_count
-from copairs.nulls.common import resolve_seed, check_null_size, check_max_workers
+from copairs.nulls.common import (
+    resolve_seed,
+    score_vector,
+    check_null_size,
+    check_max_workers,
+)
 from copairs.nulls.backend import check_backend, resolve_backend
 
 
@@ -141,23 +147,30 @@ def pairwise_corr(x_sample: np.ndarray, y_sample: np.ndarray) -> np.ndarray:
         A 1D array of Pearson correlation coefficients for each row pair in
         `x_sample` and `y_sample`.
     """
-    # Compute the mean for each row
-    x_mean = x_sample.mean(axis=1, keepdims=True)
-    y_mean = y_sample.mean(axis=1, keepdims=True)
-
-    # Center the rows by subtracting the mean
-    x_center = x_sample - x_mean
-    y_center = y_sample - y_mean
-
-    # Compute the numerator (dot product of centered vectors)
-    numer = (x_center * y_center).sum(axis=1)
-
-    # Compute the denominator (product of vector magnitudes)
-    denom = (x_center**2).sum(axis=1) * (y_center**2).sum(axis=1)
-    denom = np.sqrt(denom)
-
-    # Calculate correlation coefficients
-    corrs = numer / denom
+    if x_sample.shape[1] == y_sample.shape[1] == 0:
+        dtype = np.result_type(x_sample, y_sample)
+        return np.full(
+            len(x_sample), np.nan, dtype=dtype if dtype.kind in "fc" else float
+        )
+    with np.errstate(over="ignore", under="ignore", invalid="ignore", divide="ignore"):
+        x_center = center_rows(x_sample)
+        y_center = center_rows(y_sample)
+        numer = (x_center * y_center).sum(axis=1)
+        x_sq = (x_center**2).sum(axis=1)
+        y_sq = (y_center**2).sum(axis=1)
+        denom_sq = x_sq * y_sq
+        corrs = numer / np.sqrt(denom_sq)
+        unsafe = (
+            ~np.isfinite(corrs)
+            | ~np.isfinite(denom_sq)
+            | (denom_sq < np.finfo(denom_sq.dtype).tiny)
+            | (x_sq < np.finfo(x_sq.dtype).tiny)
+            | (y_sq < np.finfo(y_sq.dtype).tiny)
+        )
+        if unsafe.any():
+            x_norm = rescaled_unit_rows(x_sample[unsafe], center=True)
+            y_norm = rescaled_unit_rows(y_sample[unsafe], center=True)
+            corrs[unsafe] = (x_norm * y_norm).sum(axis=1)
     return corrs
 
 
@@ -176,13 +189,9 @@ def pairwise_cosine(x_sample: np.ndarray, y_sample: np.ndarray) -> np.ndarray:
     np.ndarray
         A 1D array of cosine similarity scores for each row pair in `x_sample` and `y_sample`.
     """
-    # Normalize each row to unit vectors
-    x_norm = x_sample / np.linalg.norm(x_sample, axis=1)[:, np.newaxis]
-    y_norm = y_sample / np.linalg.norm(y_sample, axis=1)[:, np.newaxis]
-
-    # Compute the dot product of normalized vectors
-    c_sim = np.sum(x_norm * y_norm, axis=1)
-    return c_sim
+    with np.errstate(over="ignore", under="ignore", invalid="ignore", divide="ignore"):
+        x_unit, y_unit = unit_rows(x_sample), unit_rows(y_sample)
+        return np.sum(x_unit * y_unit, axis=1)
 
 
 def pairwise_abs_cosine(x_sample: np.ndarray, y_sample: np.ndarray) -> np.ndarray:
@@ -449,6 +458,13 @@ def ap_contiguous(
         - Number of positive pairs (`num_pos`).
         - Total number of pairs (`counts`).
     """
+    if not len(counts):
+        if len(rel_k_list):
+            raise ValueError("counts are empty but relevance labels were provided")
+        return np.empty(0, dtype=np.float64), np.empty(
+            (0, 2), dtype=np.result_type(np.uint32, np.asarray(counts).dtype)
+        )
+
     # Convert counts into cutoff indices to segment relevance labels
     cutoffs = to_cutoffs(counts)
 
@@ -515,12 +531,7 @@ def get_null_dists(
         a specific configuration. Configurations without positives get NaN.
     """
     check_backend(backend)
-    # Take (n, 2) rows, or no configurations at all.
-    confs = np.asarray(confs)
-    if confs.size == 0:
-        confs = confs.reshape(0, 2)
-    elif confs.ndim != 2 or confs.shape[1] != 2:
-        raise ValueError(f"confs must have shape (n, 2), got {confs.shape}")
+    confs = _null_configurations(confs)
     null_size = check_null_size(null_size)
     seed = resolve_seed(seed)
     ranked = ~_without_positives(confs)
@@ -536,13 +547,34 @@ def get_null_dists(
     return out
 
 
+def _null_configurations(confs: np.ndarray) -> np.ndarray:
+    """Return configuration rows, accepting a plain empty list for zero rows."""
+    confs = np.asarray(confs)
+    if confs.shape == (0,):
+        return confs.reshape(0, 2)
+    if confs.ndim != 2 or confs.shape[1] != 2:
+        raise ValueError(f"confs must have shape (n, 2), got {confs.shape}")
+    return confs
+
+
 def _without_positives(confs: np.ndarray) -> np.ndarray:
     """Mask of the ``(n, 2)`` configurations with no positives (undefined AP).
 
     These configurations get NaN nulls and leave the draws of other
     configurations independent.
     """
-    return (confs[:, 0] == 0) & (confs[:, 1] >= 0)
+    no_positives = confs[:, 0] == 0
+    totals = confs[no_positives, 1]
+    if confs.dtype.kind == "b":
+        raise ValueError("configurations must be integer counts")
+    if totals.size and (
+        totals.dtype.kind not in "iuf"
+        or not (
+            np.isfinite(totals) & (totals >= 0) & (totals == np.trunc(totals))
+        ).all()
+    ):
+        raise ValueError("each configuration needs a non-negative integer total")
+    return no_positives
 
 
 def p_values(
@@ -589,19 +621,25 @@ def p_values(
     -------
     np.ndarray
         An array of p-values corresponding to the input AP scores.
-        NaN AP scores return NaN p-values. Finite scores for configurations
-        without positives return p-values of 1.
+        NaN AP scores and ``null_size=0`` return NaN p-values. With positive
+        draws, finite scores for configurations without positives return 1.
     """
     check_backend(backend)
+    null_size = check_null_size(null_size)
+    scores = score_vector(ap_scores)
+    null_confs = _null_configurations(null_confs)
+    if len(scores) != len(null_confs):
+        raise ValueError(f"{len(scores)} scores but {len(null_confs)} configurations")
     # Identify unique configurations and their indices
     confs, rev_ix = np.unique(null_confs, axis=0, return_inverse=True)
     rev_ix = rev_ix.ravel()
     ranked = ~_without_positives(confs)
     pvals = np.empty(len(rev_ix), dtype=np.float32)
     rows = ranked[rev_ix]
-    scores = np.asarray(ap_scores).reshape(len(ap_scores))
     pvals[~rows] = np.where(
-        np.isnan(np.asarray(scores[~rows], dtype=np.float64)), np.nan, 1
+        (null_size == 0) | np.isnan(np.asarray(scores[~rows], dtype=np.float64)),
+        np.nan,
+        1,
     )
     index = np.cumsum(ranked) - 1  # configuration -> row of confs[ranked]
     pvals[rows] = nulls.ap_pvalues(
@@ -671,6 +709,8 @@ def to_cutoffs(counts: np.ndarray) -> np.ndarray:
     """
     # Initialize an empty array for cutoff indices
     cutoffs = np.empty_like(counts)
+    if not cutoffs.size:
+        return cutoffs
 
     # Set the first cutoff to 0 (start of the first segment)
     cutoffs[0] = 0

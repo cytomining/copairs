@@ -153,6 +153,10 @@ the change to AP null sampling.
   in `[0, 2**64)`. Pass `None` to resolve fresh entropy once per run.
 - With fixed inputs, row identities, seed and software environment, worker counts
   and computation chunks do not change draws/results.
+- For small-mean binomial draws in the joint null, copairs calculates the
+  upper-tail probabilities directly when a uniform is close to one. Seeded
+  draws near a quantile boundary can differ from earlier releases. NumPy and
+  Numba use the same calculation.
 - Means accumulate in float64 and are reported in the AP dtype. A null value
   counts when `null >= score - tol`, with
   `tol = max(1e-10, 8 * eps(AP dtype) * abs(score))`. Closely spaced distinct

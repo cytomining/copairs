@@ -4,9 +4,9 @@ import re
 import logging
 import warnings
 import itertools
-from copy import copy
 from math import comb
 from typing import Set, Dict, Tuple, Union, Literal, Sequence
+from contextlib import contextmanager
 from collections import namedtuple
 
 import numpy as np
@@ -93,6 +93,9 @@ class Matcher:
 
         self.values = dframe[columns].values
         self.reverse = {mapper.name: mapper.apply(set).to_dict() for mapper in mappers}
+        self._missing = {
+            col: set(np.flatnonzero(dframe[col].isna())) for col in columns
+        }
         self.rng = rng
         self.frozen_valid = frozenset(range(len(self.values)))
         self.col_to_ix = {c: i for i, c in enumerate(columns)}
@@ -100,10 +103,14 @@ class Matcher:
         self.n_pairs = n_pairs
         self.rand_iter = iter([])
 
-    def _null_sample(self, diffby_all: ColumnList, diffby_any: ColumnList):
+    def _null_sample(
+        self, diffby_all: ColumnList, diffby_any: ColumnList, anchors: Sequence[int]
+    ):
         """Sample a pair from the frame."""
-        valid = set(self.frozen_valid)
-        id1 = self.integers(0, len(valid) - 1)
+        if len(anchors) < 2:
+            raise UnpairedException("At least two rows are needed to sample a pair.")
+        id1 = anchors[self.integers(0, len(anchors) - 1)]
+        valid = set(anchors)
         valid.remove(id1)
         valid = self._filter_diffby(id1, diffby_all, diffby_any, valid)
 
@@ -124,9 +131,19 @@ class Matcher:
             diffby_all = [diffby] if isinstance(diffby, str) else diffby
             diffby_any = []
 
+        missing = set().union(*(self._missing[col] for col in diffby_all))
+        if len(diffby_any):
+            missing.update(
+                set.intersection(*(self._missing[col] for col in diffby_any))
+            )
+        anchors = (
+            sorted(self.frozen_valid - missing)
+            if missing
+            else range(len(self.frozen_valid))
+        )
         for _ in range(n_tries):
             try:
-                return self._null_sample(diffby_all, diffby_any)
+                return self._null_sample(diffby_all, diffby_any, anchors)
             except UnpairedException:
                 pass
         raise ValueError("Number of tries exhusted. Could not find a valid pair")
@@ -157,19 +174,21 @@ class Matcher:
         diffby: Union[str, ColumnList, ColumnDict],
         original_index: bool = True,
     ):
-        """Get all pairs with given params."""
+        """Get all pairs with given params.
+
+        Each comparison requires known values on both sides.
+        """
         sameby, diffby = self._normalize_sameby_diffby(sameby, diffby)
         sameby, diffby = self._validate_inputs(sameby, diffby)
 
-        if not sameby["all"] and not sameby["any"]:
-            return self._no_sameby(diffby)
-
         pairs = dict()
-        if sameby["all"]:
-            pairs = self._sameby_all(sameby, diffby)
-
-        if sameby["any"]:
-            pairs = self._sameby_any(sameby, diffby, pairs)
+        if sameby["all"] or sameby["any"]:
+            if sameby["all"]:
+                pairs = self._sameby_all(sameby, diffby)
+            if sameby["any"]:
+                pairs = self._sameby_any(sameby, diffby, pairs)
+        else:
+            pairs = self._no_sameby(diffby)
 
         if original_index and self.original_index is not None:
             return self._get_original_index(pairs)
@@ -246,47 +265,56 @@ class Matcher:
             key = next(iter(sameby["all"]))
             return self._get_all_pairs_single(key, diffby["all"], diffby["any"])
         else:
-            ComposedKey = namedtuple("ComposedKey", sameby["all"])
-            sameby["all"] = sorted(sameby["all"], key=self.col_order.get)
+            fields = sameby["all"]
+            ComposedKey = namedtuple("ComposedKey", fields, rename=True)
+            search_col = min(fields, key=self.col_order.get)
+            anchor = fields.index(search_col)
             candidates = self._get_all_pairs_single(
-                sameby["all"][0], diffby["all"], diffby["any"]
+                search_col, diffby["all"], diffby["any"]
             )
-            col_ix = [self.col_to_ix[col] for col in sameby["all"][1:]]
+            col_ix = [
+                self.col_to_ix[col] for col in fields[:anchor] + fields[anchor + 1 :]
+            ]
+            values = self.values[:, col_ix]
+            complete = ~pd.isna(values).any(axis=1)
 
             pairs = dict()
             for key, indices in candidates.items():
                 for id1, id2 in indices:
-                    row1 = self.values[id1]
-                    row2 = self.values[id2]
-                    if np.all(row1[col_ix] == row2[col_ix]):
-                        vals = key, *row1[col_ix]
-                        key_tuple = ComposedKey(**dict(zip(sameby["all"], vals)))
-                        pair = (id1, id2)
-                        pairs.setdefault(key_tuple, list()).append(pair)
+                    row1, row2 = values[id1], values[id2]
+                    if not (complete[id1] and complete[id2] and np.all(row1 == row2)):
+                        continue
+                    key_tuple = ComposedKey(*row1[:anchor], key, *row1[anchor:])
+                    pair = (id1, id2)
+                    pairs.setdefault(key_tuple, list()).append(pair)
 
             return pairs
 
     def _sameby_any(self, sameby, diffby, pairs):
-        if pairs:
+        if sameby["all"]:
+            if not pairs:
+                return pairs
             pair_values = list(set(itertools.chain.from_iterable(pairs.values())))
-            pair_values = np.asarray([list(pair) for pair in pair_values])
             pairs_any = self._filter_pairs_by_condition(
                 pair_values, sameby["any"], condition="any_same"
             )
-            return {
-                k: [p for p in v if p in set(map(tuple, pairs_any))]
+            matching_pairs = set(map(tuple, pairs_any))
+            filtered = {
+                k: [tuple(sorted(p)) for p in v if p in matching_pairs]
                 for k, v in pairs.items()
             }
+            return {k: v for k, v in filtered.items() if v}
         else:
             pairs = set()
             for col in sameby["any"]:
                 col_pairs = self._get_all_pairs_single(
                     col, diffby["all"], diffby["any"]
                 )
-                pairs.update(set(itertools.chain.from_iterable(col_pairs.values())))
-            pairs = list(pairs)
-            pairs.sort(key=lambda x: (x[0], x[1]))
-            return {None: pairs}
+                pairs.update(
+                    tuple(sorted(pair))
+                    for pair in itertools.chain.from_iterable(col_pairs.values())
+                )
+            return {None: sorted(pairs)}
 
     def _get_all_pairs_single(
         self, sameby: str, diffby_all: ColumnList, diffby_any: ColumnList
@@ -326,12 +354,9 @@ class Matcher:
         """Generate a dict with single NaN key containing all of the pairs with different values in any of specififed columns."""
         diffby = sorted(diffby, key=self.col_order.get)
 
-        pairs = []
-        for diff_col in diffby:
-            mapper = self.reverse[diff_col]
-            pairs.extend(self._get_full_pairs(mapper))
-
-        pairs = np.sort(np.asarray(pairs))
+        pairs = np.concatenate(
+            [self._get_full_pairs(self.reverse[diff_col]) for diff_col in diffby]
+        )
         pairs = np.unique(pairs, axis=0)
         return {None: list(map(tuple, pairs))}
 
@@ -346,49 +371,48 @@ class Matcher:
     def _filter_diffby(
         self, idx: int, diffby_all: ColumnList, diffby_any: ColumnList, valid: Set[int]
     ):
-        """
-        Remove from valid rows that have matches with idx in any of the diffby columns.
-
-        :idx: index of the row to be compared
-        :diffby: indices of columns that should have different values
-        :valid: candidate rows to be evaluated
-        :returns: subset of valid after removing indices.
-        """
+        """Keep candidates that satisfy the requested known differences."""
         row = self.values[idx]
         for col in diffby_all:
             val = row[self.col_to_ix[col]]
             if pd.isna(val):
+                return set()
+            valid = valid.difference(self.reverse[col][val], self._missing[col])
+        if len(diffby_any) == 0:
+            return valid
+
+        # A pair fails an any-different rule if every comparison is equal
+        # or unknown. Skip columns where the reference row is missing.
+        excluded = None
+        for col in diffby_any:
+            val = row[self.col_to_ix[col]]
+            if pd.isna(val):
                 continue
-            mapper = self.reverse[col]
-            valid = valid - mapper[val]
-        if diffby_any:
-            mapped = []
-            for col in diffby_any:
-                val = row[self.col_to_ix[col]]
-                if pd.isna(val):
-                    continue
-                mapper = self.reverse[col]
-                mapped.append(mapper[val])
-            if mapped:
-                valid = valid - set.intersection(*mapped)
-        return valid
+            equal = self.reverse[col][val]
+            missing = self._missing[col]
+            blocked = equal | missing if missing else equal
+            excluded = blocked if excluded is None else excluded & blocked
+        return set() if excluded is None else valid - excluded
 
     def _get_full_pairs(self, mapper):
         pairs = []
         for key_a, key_b in itertools.combinations(mapper.keys(), 2):
             pairs.extend(itertools.product(mapper[key_a], mapper[key_b]))
-        pairs = np.array(pairs)
-        return pairs
+        return np.sort(np.asarray(pairs, dtype=np.intp).reshape(-1, 2), axis=1)
 
     def _filter_pairs_by_condition(self, pairs, columns, condition="all_same"):
+        pairs = np.asarray(pairs, dtype=np.intp).reshape(-1, 2)
         col_ix = [self.col_to_ix[col] for col in columns]
-        vals_a = self.values[pairs[:, 0]][:, col_ix]
-        vals_b = self.values[pairs[:, 1]][:, col_ix]
+        vals_a = self.values[np.ix_(pairs[:, 0], col_ix)]
+        vals_b = self.values[np.ix_(pairs[:, 1], col_ix)]
 
+        comparable = ~(pd.isna(vals_a) | pd.isna(vals_b))
+        equal = np.zeros_like(comparable)
+        equal[comparable] = vals_a[comparable] == vals_b[comparable]
         if "same" in condition:
-            valid = vals_a == vals_b
+            valid = equal
         elif "diff" in condition:
-            valid = vals_a != vals_b
+            valid = comparable & ~equal
 
         if "all" in condition:
             valid = np.all(valid, axis=1)
@@ -396,6 +420,13 @@ class Matcher:
             valid = np.any(valid, axis=1)
 
         return pairs[valid]
+
+
+def _known_label_set(labels):
+    """Return the known labels in a list or None for a missing list."""
+    if pd.api.types.is_scalar(labels) and pd.isna(labels):
+        return None
+    return {label for label in labels if not pd.isna(label)}
 
 
 class MatcherMultilabel:
@@ -410,77 +441,168 @@ class MatcherMultilabel:
     ):
         self.multilabel_col = multilabel_col
         self.size = dframe.shape[0]
-        self.multilabel_set = dframe[multilabel_col].apply(set)
-        dframe = dframe.explode(multilabel_col)
-        dframe = dframe.reset_index(names="__original_index")
-        self.original_index = dframe["__original_index"]
-        self.matcher = Matcher(dframe, columns, seed)
+        self.original_index = dframe.index
+        profiles = dframe[list(columns)]
+        self._profile_values = {
+            col: profiles[col].to_numpy() for col in profiles.columns
+        }
+        self.multilabel_set = dframe[multilabel_col].map(_known_label_set).to_numpy()
+        exploded = dframe.reset_index(drop=True).explode(multilabel_col)
+        self._exploded_positions = exploded.index.to_numpy()
+        self.matcher = Matcher(exploded.reset_index(drop=True), columns, seed)
 
-    def get_all_pairs(self, sameby: Union[str, ColumnList], diffby: ColumnList):
-        """Get all pairs with given params."""
-        diffby_multi = self.multilabel_col in diffby
-        if diffby_multi:
-            # Multilabel in diffby must be 'ALL' instead of 'ANY'
-            # Doing this filter afterwards
-            diffby = [col for col in diffby if self.multilabel_col != col]
-        if not diffby and not sameby and diffby_multi:
-            return self._only_diffby_multi()
-        pairs = self.matcher.get_all_pairs(sameby, diffby)
+    def get_all_pairs(
+        self,
+        sameby: str | ColumnList | ColumnDict,
+        diffby: str | ColumnList | ColumnDict,
+    ):
+        """Get distinct profile pairs in each matching group.
+
+        Each comparison requires known values on both sides. A pair satisfies
+        ``diffby`` on the multilabel column when its known lists are disjoint.
+        """
+        sameby, diffby = self.matcher._normalize_sameby_diffby(sameby, diffby)
+        sameby, diffby = self.matcher._validate_inputs(sameby, diffby)
+        multilabel = self.multilabel_col
+        exploded_diffby = {
+            "all": [col for col in diffby["all"] if col != multilabel],
+            # A label set can satisfy any-difference, so the other columns
+            # cannot filter exploded candidates in this case.
+            "any": [] if multilabel in diffby["any"] else diffby["any"],
+        }
+        rules = self._difference_columns(diffby)
+        grouped = any(sameby.values())
+        if not grouped and not any(exploded_diffby.values()):
+            candidates = itertools.combinations(range(self.size), 2)
+            return {None: self._profile_pairs(candidates, rules)}
+
+        pairs = self.matcher.get_all_pairs(
+            sameby, exploded_diffby, original_index=False
+        )
+        result = {}
         for key, values in pairs.items():
-            values = np.asarray(values)
-            # Map to original_index
-            values[:, 0] = self.original_index[values[:, 0]]
-            values[:, 1] = self.original_index[values[:, 1]]
+            rows = np.asarray(values, dtype=np.intp).reshape(-1, 2)
+            profiles = np.sort(self._exploded_positions[rows], axis=1)
+            distinct = np.unique(profiles[profiles[:, 0] != profiles[:, 1]], axis=0)
+            profile_pairs = self._profile_pairs(distinct, rules)
+            if profile_pairs or not grouped:
+                result[key] = profile_pairs
+        return result
 
-            # Check all of the values in the multilabel_col are different
-            if diffby_multi:
-                labels_a = self.multilabel_set.iloc[values[:, 0]]
-                labels_b = self.multilabel_set.iloc[values[:, 1]]
-                valid = [len(a & b) == 0 for a, b in zip(labels_a, labels_b)]
-                values = values[valid]
-            pairs[key] = list(zip(*values.T))
-        return pairs
+    def _profile_pairs(self, pairs, rules):
+        if any(rules):
+            pairs = ((a, b) for a, b in pairs if self._eligible(a, b, rules))
+        return [(self.original_index[a], self.original_index[b]) for a, b in pairs]
 
-    def sample_null_pair(self, diffby: ColumnList, n_tries=5):
-        """Sample pairs from the data. It tries multiple times before raising an error."""
-        null_pair = self.matcher.sample_null_pair(diffby, n_tries)
-        id1, id2 = self.original_index[list(null_pair)].values
-        return id1, id2
+    def _difference_columns(self, rules):
+        def get_columns(columns):
+            return [
+                (col == self.multilabel_col, self._profile_values[col])
+                for col in columns
+            ]
+
+        return get_columns(rules["all"]), get_columns(rules["any"])
+
+    def _eligible(self, a, b, rules):
+        def differs(rule):
+            multilabel, values = rule
+            if multilabel:
+                left, right = self.multilabel_set[a], self.multilabel_set[b]
+                return left is not None and right is not None and left.isdisjoint(right)
+            left, right = values[a], values[b]
+            return not pd.isna(left) and not pd.isna(right) and left != right
+
+        diffby_all, diffby_any = rules
+        return all(map(differs, diffby_all)) and (
+            not diffby_any or any(map(differs, diffby_any))
+        )
+
+    def _sample_profile_pairs(self, diffby, size, n_tries, *, exact_fallback=False):
+        if size == 0:
+            return
+        if self.size < 2:
+            raise ValueError(
+                "Could not find a valid pair with fewer than two profiles."
+            )
+        sameby, diffby = self.matcher._normalize_sameby_diffby([], diffby)
+        if len(diffby["all"]) or len(diffby["any"]):
+            _, diffby = self.matcher._validate_inputs(sameby, diffby)
+        rules = self._difference_columns(diffby)
+
+        rng = self.matcher.rng
+        for _ in range(size * n_tries):
+            # Each ordered distinct pair has the same proposal probability.
+            a = rng.integers(self.size)
+            b = rng.integers(self.size - 1)
+            b += b >= a
+            if not self._eligible(a, b, rules):
+                continue
+            yield a, b
+            size -= 1
+            if size == 0:
+                return
+        if exact_fallback and size > 0 and n_tries > 0:
+            yield from self._sample_exact_profile_pairs(rules, size)
+            return
+        raise ValueError("Number of tries exhausted. Could not find a valid pair.")
+
+    def _sample_exact_profile_pairs(self, rules, size):
+        # Count the support and draw ranks into a second pass over it. The
+        # search has at most two passes and stores only the requested draws.
+        def eligible():
+            for a, b in itertools.combinations(range(self.size), 2):
+                if self._eligible(a, b, rules):
+                    yield a, b
+
+        count = sum(1 for _ in eligible())
+        if count == 0:
+            raise ValueError("Could not find a valid pair.")
+
+        ordered_ranks = self.matcher.rng.integers(2 * count, size=size)
+        ranks = ordered_ranks // 2
+        pairs = np.empty((size, 2), dtype=np.intp)
+        support = eligible()
+        previous_rank = -1
+        for i in np.argsort(ranks):
+            rank = int(ranks[i])
+            if rank != previous_rank:
+                pair = next(itertools.islice(support, rank - previous_rank - 1, None))
+                previous_rank = rank
+            pairs[i] = pair[::-1] if ordered_ranks[i] % 2 else pair
+        yield from map(tuple, pairs)
+
+    def sample_null_pair(self, diffby: str | ColumnList | ColumnDict, n_tries=5):
+        """Sample a distinct profile pair satisfying the difference rules.
+
+        The proposal is uniform over distinct profile pairs. Raise ValueError
+        if no proposal satisfies the rules within ``n_tries``.
+        """
+        a, b = next(self._sample_profile_pairs(diffby, 1, n_tries))
+        return self.original_index[a], self.original_index[b]
 
     def get_null_pairs(
         self,
-        diffby: ColumnList,
+        diffby: str | ColumnList | ColumnDict,
         size: int,
         n_tries=5,
         progress_bar: bool = True,
     ):
-        """Sample multiple null pairs at the same time."""
-        null_pairs = []
+        """Sample null pairs with a shared proposal budget and a sparse fallback.
 
-        iterator = range(size)
+        After ``size * n_tries`` proposals, sample any remaining draws by
+        scanning the eligible pair support without storing it.
+        """
+        iterator = self._sample_profile_pairs(
+            diffby, size, n_tries, exact_fallback=True
+        )
         if progress_bar:
             from tqdm.auto import tqdm
 
-            iterator = tqdm(iterator)
+            iterator = tqdm(iterator, total=size)
 
-        for _ in iterator:
-            null_pairs.append(self.matcher.sample_null_pair(diffby, n_tries))
-        null_pairs = np.array(null_pairs)
-        null_pairs[:, 0] = self.original_index[null_pairs[:, 0]].values
-        null_pairs[:, 1] = self.original_index[null_pairs[:, 1]].values
-        return null_pairs
-
-    def _only_diffby_multi(self):
-        """Process special case when it is filter only by the diffby=multilabel_col."""
-        pairs = self.get_all_pairs(self.multilabel_col, [])
-        pairs = itertools.chain.from_iterable(pairs.values())
-        pairs = set(map(frozenset, pairs))
-        all_pairs = itertools.combinations(range(self.size), 2)
-
-        def filter_fn(x):
-            return set(x) not in pairs
-
-        return {None: list(filter(filter_fn, all_pairs))}
+        return self.original_index.to_numpy()[
+            np.asarray(list(iterator), dtype=np.intp).reshape(-1, 2)
+        ]
 
 
 def find_pairs(
@@ -492,32 +614,160 @@ def find_pairs(
     """Find the indices pairs sharing values in `sameby` columns but not on `diffby` columns.
 
     If `rev`  is True sameby and diffby are swapped.
+    Pairs use the numeric DataFrame index or a relation's ``index`` column.
+    Index labels must be unique integers representable as ``uint32``.
+    Each ``sameby`` or ``diffby`` comparison requires a known value on both rows.
+    Floating-point NaNs in DuckDB relations count as missing.
     """
     sameby, diffby = _validate(sameby, diffby)
 
     if len(set(sameby).intersection(diffby)):
         raise ValueError("sameby and diffby must be disjoint lists")
 
-    df = dframe
-    if isinstance(df, pd.DataFrame):
-        df = dframe.reset_index()
-    with duckdb.connect(":memory:"):
-        # If rev is True, diffby and sameby are swapped
-        group_1, group_2 = [
-            [f"{('', 'NOT')[i - rev]} A.{x} = B.{x}" for x in y]
-            for i, y in enumerate((sameby, diffby))
-        ]
-        string = (
-            f"SELECT A.index,B.index"
-            " FROM df A"
-            " JOIN df B"
-            " ON A.index < B.index"  #  Ensures only one of (a,b)/(b,a) and no (a,a)
-            f" AND {' AND '.join((*group_1, *group_2))}"
-        )
-        index_d = duckdb.sql(string).fetchnumpy()
+    if rev:
+        sameby, diffby = diffby, sameby
+    with _matching_source(dframe, [*sameby, *diffby]) as (source, row, aliases):
+        candidates = _matching_candidates(source, row, aliases, sameby, diffby)
+        pairs = candidates.select(f"a.{row} AS row_1, b.{row} AS row_2")
+        return _fetch_pairs(pairs)
 
-        result = np.array((index_d["index"], index_d["index_1"]), dtype=np.uint32).T
-        return result
+
+def _quote_identifier(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+_PAIR_ID_MAX = np.iinfo(np.uint32).max
+_PAIR_ID_ERROR = (
+    "Pair matching requires unique integers in the uint32 range as index labels."
+)
+_PAIR_ID_SQL_TYPES = {
+    "tinyint",
+    "smallint",
+    "integer",
+    "bigint",
+    "hugeint",
+    "utinyint",
+    "usmallint",
+    "uinteger",
+    "ubigint",
+    "uhugeint",
+    "float",
+    "double",
+    "decimal",
+}
+
+
+def _dataframe_row_ids(index: pd.Index):
+    """Validate row IDs before any conversion to the pair output dtype."""
+    if index.empty:
+        return np.empty(0, dtype=np.uint32)
+    if isinstance(index, pd.RangeIndex):
+        if 0 <= index.min() <= index.max() <= _PAIR_ID_MAX:
+            return index
+        raise ValueError(_PAIR_ID_ERROR)
+
+    values = index.to_numpy()
+    if values.dtype.kind in "iuf":
+        valid = 0 <= values.min().item() <= values.max().item() <= _PAIR_ID_MAX
+        if valid and values.dtype.kind == "f":
+            valid = np.equal(values, np.trunc(values)).all()
+    elif values.dtype.kind == "O" and pd.api.types.infer_dtype(
+        values, skipna=False
+    ) in {
+        "integer",
+        "floating",
+        "mixed-integer-float",
+        "decimal",
+    }:
+        valid = all(
+            not pd.isna(value) and 0 <= value <= _PAIR_ID_MAX and value == int(value)
+            for value in values
+        )
+    else:
+        valid = False
+    if not valid or not index.is_unique:
+        raise ValueError(_PAIR_ID_ERROR)
+    return values.astype(np.uint32, copy=False)
+
+
+def _relation_row_id_column(source: duckdb.DuckDBPyRelation) -> str:
+    """Validate the relation's index in its owning connection."""
+    fields = [i for i, name in enumerate(source.columns) if name.lower() == "index"]
+    if len(fields) != 1:
+        raise ValueError("A DuckDB relation must have exactly one 'index' column.")
+    position = fields[0]
+    if source.types[position].id not in _PAIR_ID_SQL_TYPES:
+        raise ValueError(_PAIR_ID_ERROR)
+    row = _quote_identifier(source.columns[position])
+    count, unique = source.aggregate(
+        "count(*), count(DISTINCT CASE"
+        f" WHEN {row} = trunc({row}) THEN try_cast({row} AS UINTEGER) END)"
+    ).fetchall()[0]
+    if count != unique:
+        raise ValueError(_PAIR_ID_ERROR)
+    return row
+
+
+@contextmanager
+def _matching_source(dframe, columns, multilabel_col=None):
+    """Expose only columns used by a match and keep its connection alive."""
+    if isinstance(dframe, duckdb.DuckDBPyRelation):
+        row = _relation_row_id_column(dframe)
+        aliases = {name: _quote_identifier(name) for name in columns}
+        types = {}
+        for name, dtype in zip(dframe.columns, dframe.types):
+            # DuckDB folds ASCII letters only, including in quoted identifiers.
+            types.setdefault(name.encode().lower(), dtype)
+        float_types = {"float", "double"}
+        # A native relation can retain IEEE NaNs as values. Pandas input
+        # already maps them to SQL NULL, which cannot satisfy = or <>.
+        known = [
+            f"NOT isnan({alias})"
+            for name, alias in aliases.items()
+            if name != multilabel_col
+            and (dtype := types.get(name.encode().lower())) is not None
+            and dtype.id in float_types
+        ]
+        source = dframe.filter(" AND ".join(known)) if known else dframe
+        if multilabel_col is not None:
+            dtype = types.get(multilabel_col.encode().lower())
+            if (
+                dtype is not None
+                and dtype.id in {"list", "array"}
+                and dict(dtype.children)["child"].id in float_types
+            ):
+                label = aliases[multilabel_col]
+                source = source.project(
+                    f"* REPLACE (list_filter({label}, lambda item: NOT isnan(item)) "
+                    f"AS {label})"
+                )
+        yield source, row, aliases
+        return
+
+    # DuckDB compares identifiers case-insensitively, even when quoted. Use
+    # unique internal aliases to preserve exact pandas column names and row IDs.
+    row_ids = _dataframe_row_ids(dframe.index)
+    aliases = {name: f"col_{i}" for i, name in enumerate(dict.fromkeys(columns))}
+    frame = dframe[list(aliases)].copy(deep=False)
+    frame.columns = list(aliases.values())
+    if multilabel_col is not None:
+        name = aliases[multilabel_col]
+        frame[name] = _as_label_lists(frame[name])
+    frame["copairs_row_id"] = row_ids
+    with duckdb.connect(":memory:") as connection:
+        yield connection.from_df(frame), "copairs_row_id", aliases
+
+
+def _matching_candidates(source, row, aliases, sameby, diffby):
+    conditions = [f"a.{row} < b.{row}"]
+    conditions.extend(f"a.{aliases[name]} = b.{aliases[name]}" for name in sameby)
+    conditions.extend(f"a.{aliases[name]} <> b.{aliases[name]}" for name in diffby)
+    return source.set_alias("a").join(source.set_alias("b"), " AND ".join(conditions))
+
+
+def _fetch_pairs(relation):
+    values = relation.fetchnumpy()
+    return np.array((values["row_1"], values["row_2"]), dtype=np.uint32).T
 
 
 def _validate(sameby, diffby):
@@ -577,13 +827,16 @@ def find_pairs_multilabel(
     Returns
     -------
     np.ndarray
-        Array of pairs of indices with matching or non-matching values in the specified columns.
+        Array of pairs using the numeric DataFrame index or a relation's ``index`` column.
+        Index labels must be unique integers representable as ``uint32``.
         With ``multilabel_col`` in ``sameby``, also the labels and the number of
         pairs of each label, pairs grouped by label.
 
     Notes
     -----
     The function asserts that `multilabel_col` is present in either `sameby` or `diffby`.
+    Comparisons require a known value on both rows. An empty label list is a
+    known set of labels. Missing elements in a present list are ignored.
     """
     find = _multilabel_matcher(dframe, multilabel_col, kernels("ap_cpu", backend))
     return find(sameby, diffby)
@@ -597,7 +850,12 @@ def _multilabel_matcher(dframe, multilabel_col: str, fastap=None):
     :func:`find_pairs_multilabel`), and uses SQL otherwise.
     """
     found = None
-    if fastap is not None and isinstance(dframe, pd.DataFrame):
+    if (
+        fastap is not None
+        and isinstance(dframe, pd.DataFrame)
+        and dframe.index.equals(pd.RangeIndex(len(dframe)))
+    ):
+        _dataframe_row_ids(dframe.index)
         labels = _as_label_lists(dframe[multilabel_col])
         dframe = dframe.assign(**{multilabel_col: labels})
         found = fastap.multilabel.multilabel_pairs(dframe, multilabel_col)
@@ -619,7 +877,7 @@ def _multilabel_matcher(dframe, multilabel_col: str, fastap=None):
                 sameby,
                 diffby,
                 multilabel_col,
-                candidate_first=fastap is not None,
+                ordered=fastap is not None,
             )
         return fastap.multilabel.indexed_pairs(
             dframe, sameby, diffby, multilabel_col, found
@@ -629,97 +887,48 @@ def _multilabel_matcher(dframe, multilabel_col: str, fastap=None):
 
 
 def _find_pairs_multilabel_sql(
-    dframe, sameby, diffby, multilabel_col, *, candidate_first=False
+    dframe, sameby, diffby, multilabel_col, *, ordered=False
 ):
-    """:func:`find_pairs_multilabel` in DuckDB SQL."""
-    df = dframe.reset_index()
-    df[multilabel_col] = _as_label_lists(df[multilabel_col])
+    """:func:`find_pairs_multilabel` in DuckDB SQL.
 
-    if multilabel_col in sameby:
-        sameby = copy(sameby)
-        sameby.remove(multilabel_col)
-        shared_item = ""
-    else:
-        diffby = copy(diffby)
-        diffby.remove(multilabel_col)
-        shared_item = "NOT"
+    With ``ordered``, pairs are also sorted by their row positions (within
+    each label when the label column is shared) instead of following DuckDB's
+    row order. Shared labels are always sorted.
+    """
+    shared = multilabel_col in sameby
+    sameby = [name for name in sameby if name != multilabel_col]
+    if not shared:
+        diffby = [name for name in diffby if name != multilabel_col]
 
-    with duckdb.connect(":memory:"):
-        source = "df A JOIN df B ON A.index < B.index"
-        if candidate_first and (sameby or diffby):
-            # The index may have exceeded its size bound. Evaluate label
-            # overlap only on pairs selected by the other metadata rules.
-            monolabel_result = find_pairs(df, sameby, diffby).T
-            source = (
-                "monolabel_result C JOIN df A ON A.index = C.column0"
-                " JOIN df B ON B.index = C.column1"
+    columns = [*sameby, *diffby, multilabel_col]
+    with _matching_source(dframe, columns, multilabel_col) as (source, row, aliases):
+        # Join on the other metadata rules before expanding shared labels.
+        label = aliases[multilabel_col]
+        candidates = _matching_candidates(source, row, aliases, sameby, diffby)
+        if not shared:
+            # DuckDB can return an empty intersection when the right list is NULL.
+            candidates = candidates.filter(
+                f"a.{label} IS NOT NULL AND b.{label} IS NOT NULL"
             )
-        result = duckdb.sql(
-            "SELECT * "
-            " FROM (SELECT A.*, B.*,"
-            f"list_intersect(A.{multilabel_col},B.{multilabel_col}) AS shared_items"
-            f" FROM {source})"
-            f" WHERE {shared_item} len(shared_items) > 0"
+        overlap = candidates.select(
+            f"a.{row} AS row_1, b.{row} AS row_2, "
+            f"list_intersect(a.{label}, b.{label}) AS shared_items"
         )
-        if not candidate_first and (sameby or diffby):
-            monolabel_result = find_pairs(df, sameby, diffby).T
-            result = duckdb.sql(
-                f"SELECT *"
-                " FROM result A JOIN monolabel_result B"
-                " ON A.index = B.column0"
-                " AND A.index_1 = B.column1"
+        if not shared:
+            negatives = overlap.filter("len(shared_items) = 0").select("row_1, row_2")
+            return _fetch_pairs(
+                negatives.order("row_1, row_2") if ordered else negatives
             )
 
-        if shared_item == "":  # If multilabel_col is in sameby
-            counts_col = "_c"
-
-            # We assign a pair if any of the other items in the list is a pair too
-            unnested = duckdb.sql(
-                "SELECT *,UNNEST(shared_items) AS matched_item FROM result"
-            )
-            string = (
-                "SELECT * FROM unnested A"
-                " NATURAL JOIN (SELECT matched_item,COUNT(matched_item)"
-                f" AS {counts_col} FROM unnested GROUP BY matched_item) B"
-            )
-            results = duckdb.sql(string)
-
-            # Sort them to match the original implementation
-            order = (
-                "matched_item, index, index_1" if candidate_first else "matched_item"
-            )
-            results = duckdb.sql(f"SELECT * FROM results ORDER BY {order}")
-
-            # Sorted pairs of indices (we select to reduce memory footprint)
-            pairs = duckdb.sql("SELECT index,index_1 FROM results")
-            pairs_np = pairs.fetchnumpy()
-
-            # Keys are the items inside multilabel col
-            # Counts are the number of occurrences of each one
-            # It is important to sort again!
-            keys_counts = duckdb.sql(
-                f"SELECT distinct matched_item,{counts_col} FROM results ORDER BY matched_item"
-            )
-            keys_counts_np = keys_counts.fetchnumpy()
-
-            result = (
-                np.array(
-                    [pairs_np[f"index{k}"] for k in ("", "_1")], dtype=np.uint32
-                ).T,
-                *[keys_counts_np[k] for k in ("matched_item", counts_col)],
-            )
-        else:  # if multilabel_col is in diffby return only the index
-            ordered = (
-                duckdb.sql("SELECT * FROM result ORDER BY index, index_1")
-                if candidate_first
-                else result
-            )
-            index_d = ordered.fetchnumpy()
-            result = np.array(
-                [index_d[k] for k in ("index", "index_1")], dtype=np.uint32
-            ).T
-
-    return result
+        by_label = overlap.select("row_1, row_2, unnest(shared_items) AS matched_item")
+        order = "matched_item, row_1, row_2" if ordered else "matched_item"
+        pairs = _fetch_pairs(by_label.order(order).select("row_1, row_2"))
+        counts = (
+            by_label.aggregate("matched_item, count(*) AS n_pairs", "matched_item")
+            .order("matched_item")
+            .fetchnumpy()
+        )
+        return pairs, counts["matched_item"], counts["n_pairs"]
 
 
 def _as_label_lists(labels: pd.Series) -> pd.Series:

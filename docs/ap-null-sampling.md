@@ -23,6 +23,8 @@ Use a seed in `[0, 2**64)` to reproduce the draws or pass `None` for fresh
 entropy on each call. A draw depends on the seed, pair counts, and draw index.
 Copairs counts a null value when it equals or exceeds the observed score minus
 the [rounding tolerance](map-nulls.md#numerical-policy-and-reproducibility).
+Pass `null_size=0` to validate inputs and return `NaN` p-values without
+generating draws.
 
 Use `copairs.nulls.ap_nulls` when you need the draws themselves. It returns the
 full array. Use the p-value functions to process draws in chunks.
