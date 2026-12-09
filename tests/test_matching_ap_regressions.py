@@ -79,6 +79,48 @@ def test_matching_retains_direct_index_labels_and_distinct_column_names():
     np.testing.assert_array_equal(counts, [1])
 
 
+@pytest.mark.parametrize("sql_type", ["FLOAT", "DOUBLE"])
+def test_relation_nan_is_missing_in_scalar_matching(sql_type):
+    """Apply the same known-value rules to native floating-point NaNs and NULLs."""
+    with duckdb.connect(":memory:") as connection:
+        source = connection.sql(f"""
+            SELECT * FROM (VALUES
+                (0, 'NaN'::{sql_type}), (1, 'NaN'::{sql_type}),
+                (2, 1), (3, 1), (4, 'Infinity'::{sql_type}), (5, NULL)
+            ) AS input("index", "plate.id")
+        """)
+        equal = find_pairs(source, ["PLATE.ID"], [])
+        distinct = find_pairs(source, [], ["plate.id"])
+        multilabel = find_pairs_multilabel(
+            source.select("*, ['label'] AS targets"),
+            ["targets"],
+            ["plate.id"],
+            "targets",
+        )[0]
+        assert equal.tolist() == [[2, 3]]
+        assert sorted(distinct.tolist()) == [[2, 4], [3, 4]]
+        assert sorted(multilabel.tolist()) == [[2, 4], [3, 4]]
+
+
+def test_relation_nan_is_missing_in_multilabel_matching():
+    """Ignore NaN label elements and distinguish empty lists from NULL lists."""
+    with duckdb.connect(":memory:") as connection:
+        source = connection.sql("""
+            SELECT * FROM (VALUES
+                (0, ['NaN'::DOUBLE, 1]), (1, ['NaN'::DOUBLE, 2]),
+                (2, [1]), (3, NULL), (4, ['NaN'::DOUBLE]), (5, [])
+            ) AS input("index", targets)
+        """)
+        shared, labels, _ = find_pairs_multilabel(source, ["targets"], [], "targets")
+        disjoint = find_pairs_multilabel(source, [], ["targets"], "targets")
+        assert shared.tolist() == [[0, 2]]
+        assert labels.tolist() == [1.0]
+        known = [0, 1, 2, 4, 5]
+        assert {tuple(pair) for pair in disjoint} == {
+            (i, j) for i in known for j in known if i < j and (i, j) != (0, 2)
+        }
+
+
 def test_matching_accepts_a_relation_on_its_own_connection():
     """Queries involving a relation use the connection that owns the relation."""
     with duckdb.connect(":memory:") as connection:

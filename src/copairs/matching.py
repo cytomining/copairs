@@ -617,6 +617,7 @@ def find_pairs(
     Pairs use the numeric DataFrame index or a relation's ``index`` column.
     Index labels must be unique integers representable as ``uint32``.
     Each ``sameby`` or ``diffby`` comparison requires a known value on both rows.
+    Floating-point NaNs in DuckDB relations count as missing.
     """
     sameby, diffby = _validate(sameby, diffby)
 
@@ -712,7 +713,35 @@ def _matching_source(dframe, columns, multilabel_col=None):
     """Expose only columns used by a match and keep its connection alive."""
     if isinstance(dframe, duckdb.DuckDBPyRelation):
         row = _relation_row_id_column(dframe)
-        yield dframe, row, {name: _quote_identifier(name) for name in columns}
+        aliases = {name: _quote_identifier(name) for name in columns}
+        types = {}
+        for name, dtype in zip(dframe.columns, dframe.types):
+            # DuckDB folds ASCII letters only, including in quoted identifiers.
+            types.setdefault(name.encode().lower(), dtype)
+        float_types = {"float", "double"}
+        # A native relation can retain IEEE NaNs as values. Pandas input
+        # already maps them to SQL NULL, which cannot satisfy = or <>.
+        known = [
+            f"NOT isnan({alias})"
+            for name, alias in aliases.items()
+            if name != multilabel_col
+            and (dtype := types.get(name.encode().lower())) is not None
+            and dtype.id in float_types
+        ]
+        source = dframe.filter(" AND ".join(known)) if known else dframe
+        if multilabel_col is not None:
+            dtype = types.get(multilabel_col.encode().lower())
+            if (
+                dtype is not None
+                and dtype.id in {"list", "array"}
+                and dict(dtype.children)["child"].id in float_types
+            ):
+                label = aliases[multilabel_col]
+                source = source.project(
+                    f"* REPLACE (list_filter({label}, lambda item: NOT isnan(item)) "
+                    f"AS {label})"
+                )
+        yield source, row, aliases
         return
 
     # DuckDB compares identifiers case-insensitively, even when quoted. Use
@@ -807,7 +836,7 @@ def find_pairs_multilabel(
     -----
     The function asserts that `multilabel_col` is present in either `sameby` or `diffby`.
     Comparisons require a known value on both rows. An empty label list is a
-    known set of labels.
+    known set of labels. Missing elements in a present list are ignored.
     """
     find = _multilabel_matcher(dframe, multilabel_col, kernels("ap_cpu", backend))
     return find(sameby, diffby)
