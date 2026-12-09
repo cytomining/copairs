@@ -112,6 +112,11 @@ def corr_from_pairs(
     return corr_dist, int(np.median(profiles_per_group))
 
 
+def _replicate_pairs(meta: pd.DataFrame, sameby: list[str], diffby: list[str]) -> dict:
+    matcher = Matcher(meta, sameby + diffby, seed=0)
+    return matcher.get_all_pairs(sameby, diffby, original_index=False)
+
+
 def corr_between_replicates(
     X: np.ndarray,
     meta: pd.DataFrame,
@@ -139,11 +144,11 @@ def corr_between_replicates(
     -------
     tuple
         (DataFrame with correlation statistics, median over groups of the
-        number of distinct profiles in a group's pairs). See
-        :func:`corr_from_pairs`.
+        number of distinct profiles in a group's pairs). Set
+        ``null_pairs_per_sample`` separately when choosing a null sample width.
+        See :func:`corr_from_pairs`.
     """
-    matcher = Matcher(meta, sameby + diffby, seed=0)
-    pairs = matcher.get_all_pairs(sameby, diffby, original_index=False)
+    pairs = _replicate_pairs(meta, sameby, diffby)
     return corr_from_pairs(X, pairs, sameby, progress_bar=progress_bar)
 
 
@@ -219,19 +224,28 @@ class CorrelationTestResult:
         return wasserstein_distance(null, observed)
 
 
-def _null_sample_width(corr_df: pd.DataFrame) -> int:
-    counts = corr_df.loc[corr_df["count"] > 0, "count"]
-    if counts.empty:
-        raise ValueError("No valid replicate correlations are available.")
-    return min(int(counts.median()), _MAX_NULL_SAMPLE_WIDTH)
+def _null_sample_width(
+    pairs: dict, sameby: list[str], null_pairs_per_sample: int | None
+) -> int:
+    if null_pairs_per_sample is not None:
+        if isinstance(null_pairs_per_sample, (bool, np.bool_)):
+            raise ValueError("null_pairs_per_sample must be a positive integer.")
+        try:
+            width = index(null_pairs_per_sample)
+        except TypeError as exc:
+            raise ValueError(
+                "null_pairs_per_sample must be a positive integer."
+            ) from exc
+        if width < 1:
+            raise ValueError("null_pairs_per_sample must be a positive integer.")
+        return width
 
-
-def _legacy_null_sample_width(pairs: dict, sameby: list[str]) -> int:
     first_endpoints = {}
     for key, group in pairs.items():
         if not len(group):
             continue
         if len(sameby) > 1 and all(isinstance(value, str) for value in key):
+            # Retain widths of stored batches created with legacy group keys.
             key = "_".join(key)
         first_endpoints.setdefault(key, set()).update(a for a, _ in group)
     median = int(np.median([len(group) for group in first_endpoints.values()]))
@@ -245,17 +259,25 @@ def correlation_test(
     diffby: list[str],
     n_samples: int = 1000,
     progress_bar: bool = True,
+    *,
+    null_pairs_per_sample: int | None = None,
 ) -> CorrelationTestResult:
-    """Generate Null and replicate distribution for replicate correlation analysis."""
-    corr_df, _ = corr_between_replicates(
-        X, meta, sameby, diffby, progress_bar=progress_bar
-    )
+    """Generate null and observed distributions for replicate correlation.
+
+    By default, each null sample uses the historical median count of distinct
+    first endpoints per replicate group, rounded down and capped at 50. Set
+    ``null_pairs_per_sample`` to choose a different positive sample width.
+    """
+    pairs = _replicate_pairs(meta, sameby, diffby)
+    corr_df, _ = corr_from_pairs(X, pairs, sameby, progress_bar=progress_bar)
+    if not corr_df["count"].any():
+        raise ValueError("No valid replicate correlations are available.")
 
     null_dist = corr_between_non_replicates(
         X,
         meta,
         n_samples=n_samples,
-        n_replicates=_null_sample_width(corr_df),
+        n_replicates=_null_sample_width(pairs, sameby, null_pairs_per_sample),
         diffby=sameby + diffby,
         progress_bar=progress_bar,
     )
@@ -274,14 +296,11 @@ def correlation_test_from_pairs(
 ) -> CorrelationTestResult:
     """Generate null and observed distributions from precomputed pairs.
 
-    By default, each null median uses the historical block width, computed
-    from unique first pair endpoints. Pass ``null_pairs_per_sample`` to
-    supply the block width used to generate the null pairs.
+    The default width matches :func:`correlation_test`. Pass
+    ``null_pairs_per_sample`` if the null pairs were generated with a
+    different width.
     """
     corr_df, _ = corr_from_pairs(X, pairs, sameby, progress_bar=progress_bar)
-    if null_pairs_per_sample is None:
-        null_pairs_per_sample = _legacy_null_sample_width(pairs, sameby)
-    null_dist = corr_from_null_pairs(
-        X, null_pairs, null_pairs_per_sample, progress_bar=progress_bar
-    )
+    width = _null_sample_width(pairs, sameby, null_pairs_per_sample)
+    null_dist = corr_from_null_pairs(X, null_pairs, width, progress_bar=progress_bar)
     return CorrelationTestResult(corr_df, null_dist)
