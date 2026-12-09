@@ -1,6 +1,7 @@
 """Functions to support query-like syntax when finding the matches."""
 
 import re
+import ast
 import itertools
 from typing import List, Tuple
 from collections.abc import Callable
@@ -198,52 +199,64 @@ def extract_filters(
     ------
     ValueError:
         - If a metadata column or query expression is invalid (e.g., references a non-existent column).
-        - If a comparison in a query has a column on both sides.
+        - If a predicate in a query uses different columns.
         - If duplicate queries are found for the same metadata column.
     """
     queries, resolved = _resolve_columns(columns, df_columns)
     return queries, flatten_str_list(*resolved.values())
 
 
-# Keep quoted values and backticked column names intact while finding operators.
-_QUERY_TOKEN = re.compile(
-    r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`[^`]+`|\w+|[=<>!]+|[^\s]"""
+# Match literals first so that quoted operators and backticks stay intact.
+_QUERY_SYNTAX = re.compile(
+    r"'''(?:\\.|[^\\])*?'''|"
+    r'"""(?:\\.|[^\\])*?"""|'
+    r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?P<column>[^`]+)`|[&|]"""
 )
-_COMPARISONS = {"==", "!=", "<", "<=", ">", ">="}
-_BOOLEAN_OPERATORS = {"and", "or", "&", "|"}
+
+
+def _query_predicates(node):
+    """Yield clauses joined by boolean operators outside other expressions."""
+    if isinstance(node, ast.BoolOp):
+        for value in node.values:
+            yield from _query_predicates(value)
+    elif isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.Not, ast.Invert)):
+        yield from _query_predicates(node.operand)
+    else:
+        yield node
 
 
 def _query_columns(expression, df_columns):
-    """Columns compared in ``expression``, one per comparison clause.
+    """Find the metadata columns, requiring one per query predicate."""
+    prefix = "_copairs_query_column_"
+    while prefix in expression:
+        prefix = "_" + prefix
+    aliases = {}
 
-    A clause is the text between boolean operators. Raise ValueError when a
-    clause with a comparison names more than one column (``a == b``,
-    ``a in b``, ``a + b > 1``): only one column would be checked for
-    missing values.
-    """
-    tokens = [t for t in _QUERY_TOKEN.findall(expression) if t not in "()"]
-    clauses = [[]]
-    for token in tokens:
-        if token in _BOOLEAN_OPERATORS:
-            clauses.append([])
-        else:
-            clauses[-1].append(token)
+    def replace(match):
+        if match["column"] is not None:
+            alias = f"{prefix}{len(aliases)}"
+            aliases[alias] = match["column"]
+            return alias
+        # Match the precedence of & and | in pandas eval.
+        return {"&": " and ", "|": " or "}.get(match[0], match[0])
+
+    try:
+        tree = ast.parse(_QUERY_SYNTAX.sub(replace, expression).strip(), mode="eval")
+    except SyntaxError as e:
+        raise ValueError(f"Invalid query or metadata column name: {expression}") from e
+
     names = []
-    for clause in clauses:
-        if not any(t in _COMPARISONS or t == "in" for t in clause):
-            continue
-        found = list(
-            dict.fromkeys(
-                t.strip("`")
-                for t in clause
-                if (t.isidentifier() or t.startswith("`"))
-                and t.strip("`") in df_columns
-            )
-        )
+    for clause in _query_predicates(tree.body):
+        identifiers = {
+            aliases.get(node.id, node.id)
+            for node in ast.walk(clause)
+            if isinstance(node, ast.Name)
+        }
+        found = identifiers.intersection(df_columns)
         if len(found) > 1:
             raise ValueError(
-                "A rule query may compare one column with constants, not "
-                f"columns with each other: {expression}"
+                "Use one column with constants in each predicate. "
+                f"Query {expression!r} uses multiple columns in a predicate."
             )
         names.extend(found)
     return list(dict.fromkeys(names))

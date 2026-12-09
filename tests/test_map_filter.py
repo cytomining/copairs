@@ -80,6 +80,9 @@ def test_queries_resolve_membership_and_right_hand_columns(expression):
         "a + b > 1",
         "a > 1 + b",
         "(a - b) == 0",
+        "(a & b) == 0",
+        "(a | b) == 0",
+        "a == (b & 1)",
     ],
 )
 def test_queries_comparing_two_columns_are_rejected(expression):
@@ -95,16 +98,24 @@ def test_queries_comparing_two_columns_are_rejected(expression):
     ("expression", "expected"),
     [
         ("a > 1 and b < 3", ["a", "b"]),
+        ("a == 1 & b == 2", ["a", "b"]),
         ("(a == 1) | (b == 2)", ["a", "b"]),
         ("a in [1, 2]", ["a"]),
         ("not (a == 1)", ["a"]),
+        ("a == 1 and flag", ["a", "flag"]),
     ],
 )
 def test_queries_may_compare_different_columns_in_separate_clauses(
     expression, expected
 ):
     """Boolean operators separate clauses; each clause names one column."""
-    meta = pd.DataFrame({"a": [1, 1, 2, 2], "b": [1.0, 2.0, 3.0, 2.0]})
+    meta = pd.DataFrame(
+        {
+            "a": [1, 1, 2, 2],
+            "b": [1.0, 2.0, 3.0, 2.0],
+            "flag": [True, False, True, False],
+        }
+    )
     _, columns = evaluate_and_filter(meta, [expression])
     assert columns == expected
 
@@ -115,6 +126,14 @@ def test_queries_may_name_another_column_in_a_string_constant():
     filtered, columns = evaluate_and_filter(meta, ["a == 'b'"])
     assert columns == ["a"]
     assert filtered.index.tolist() == [0, 1]
+
+
+def test_query_keywords_are_columns_only_when_backticked():
+    """Resolve a backticked keyword and ignore keywords used as operators."""
+    meta = pd.DataFrame({"a": [1, 2, 2], "not": [1, 1, 1], "in": [1, 1, 2]})
+    filtered, columns = evaluate_and_filter(meta, ["a not in [1] and `in` == 1"])
+    assert columns == ["a", "in"]
+    assert filtered.index.tolist() == [1]
 
 
 def test_prepare_pipeline_input_resolves_plain_and_queried_matching_columns():
