@@ -109,6 +109,7 @@ def average_precision(
 
     Returns normalized_average_precision in addition to average_precision.
     Each row is one (profile, label) pair: the profile's AP for that label.
+    Rows follow input profile order and keep their index IDs from the pair data.
     Comparisons in pair rules filter both inputs before matching, as in
     :func:`copairs.map.average_precision`.
     The result omits profiles with no positive pairs under any label and
@@ -261,7 +262,7 @@ def average_precision(
         row_key = np.repeat(
             np.arange(len(keys), dtype=np.int32), list(map(len, ix_list))
         )
-    # AP rows are ordered by label and then profile under either backend.
+    # Pair data uses label-major row IDs under either backend.
     pos_rows = _row_pairs(pos_pairs, pos_counts, profile, row_key)
     lone = None
     sameby, other = _columns(neg_sameby), _columns(neg_diffby)
@@ -276,7 +277,10 @@ def average_precision(
             cols = list(dict.fromkeys([multilabel_col, *sameby, *other]))
             lone = partial(_lone_pairs, meta[cols], multilabel_col, sameby, other, keys)
     meta = meta.drop(columns=[multilabel_col, *_AP_RESULT_COLUMNS], errors="ignore")
-    results = meta.iloc[profile].set_axis(results.index).join(results)
+    # Present each profile's labels together without renumbering the AP rows.
+    order = np.argsort(profile, kind="stable")
+    results = results.iloc[order]
+    results = meta.iloc[profile[order]].set_axis(results.index).join(results)
     results["n_pos_pairs"] = results["n_pos_pairs"].fillna(0).astype(np.uint32)
     results["n_total_pairs"] = results["n_total_pairs"].fillna(0).astype(np.uint32)
     pairs = {

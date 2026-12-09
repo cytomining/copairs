@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from copairs.map import average_precision
+from copairs.map import average_precision, mean_average_precision
 from copairs.compute import pairwise_corr, pairwise_cosine
 from copairs._backend import backend_module
 from copairs.map.multilabel import average_precision as multilabel_average_precision
@@ -86,6 +86,44 @@ def test_angular_ap_requires_defined_similarity_only_for_pairs(
     meta.loc[4, "plate"] = 1
     with pytest.raises(ValueError, match=match):
         ap(meta, feats, ["label"], [], ["plate"], ["label"], *label_col, **options)
+
+
+@pytest.mark.parametrize("backend", ["numpy", "numba"])
+def test_multilabel_ap_preserves_profile_order_and_pair_ids(backend):
+    """The AP frame follows input order and indexes the same permutation rows."""
+    if backend == "numba":
+        pytest.importorskip("numba")
+    meta = pd.DataFrame(
+        {"label": [["z"], ["b", "z"], ["z"], ["b"]], "id": [10, 20, 30, 40]},
+        index=pd.Index([41, 31, 21, 11], name="row"),
+    )
+    feats = np.array([[1.0, 0], [1, 1], [1, 0], [0, 1]])
+    report, pairs = multilabel_average_precision(
+        meta, feats, ["label"], [], [], ["label"], "label",
+        backend=backend, max_workers=1, progress_bar=False, return_pairs=True,
+    )  # fmt: skip
+
+    assert list(report[["id", "label"]].itertuples(name=None)) == [
+        (2, 10, "z"), (0, 20, "b"), (3, 20, "z"), (4, 30, "z"), (1, 40, "b")
+    ]  # fmt: skip
+    np.testing.assert_array_equal(pairs["profile"], [1, 3, 0, 1, 2])
+    np.testing.assert_array_equal(pairs["row_key"], [0, 0, 1, 1, 1])
+    np.testing.assert_array_equal(pairs["pos"], [[0, 1], [2, 3], [2, 4], [3, 4]])
+
+    options = dict(
+        null="permutation", null_size=16, seed=3, max_workers=1,
+        threshold=0.05, progress_bar=False,
+    )  # fmt: skip
+    got = mean_average_precision(report, ["label"], **options).sort_values("label")
+    expected = mean_average_precision(
+        report.sort_index(), ["label"], **options
+    ).sort_values("label")
+    assert got["p_value"].between(0, 1, inclusive="right").all()
+    # The mAP frame records positions in the AP frame passed to each call.
+    pd.testing.assert_frame_equal(
+        got.drop(columns="indices").reset_index(drop=True),
+        expected.drop(columns="indices").reset_index(drop=True),
+    )
 
 
 @pytest.mark.parametrize("multilabel", [False, True])
