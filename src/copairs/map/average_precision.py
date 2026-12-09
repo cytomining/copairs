@@ -13,7 +13,7 @@ from copairs._backend import backend_module
 from copairs.matching import UnpairedException, find_pairs
 from copairs._numba_cache import launch
 
-from .filter import prepare_pipeline_input
+from .filter import _validate_angular_rows, prepare_pipeline_input
 from .normalization import normalize_ap
 
 logger = logging.getLogger("copairs")
@@ -298,8 +298,9 @@ def average_precision(
 
     feats : np.ndarray
         Feature matrix representing the profiles, where rows correspond to profiles
-        and columns to features. Values must be finite. Cosine and absolute
-        cosine require nonzero rows, and correlation requires nonconstant rows.
+        and columns to features. Values must be finite. For rows used in a pair,
+        cosine and absolute cosine require nonzero rows and correlation requires
+        nonconstant rows.
 
     pos_sameby : list
         Metadata columns used to define positive pairs. Two profiles are considered a
@@ -418,15 +419,9 @@ def average_precision(
     fastap = backend_module(backend)
 
     meta, feats, rules = prepare_pipeline_input(
-        meta, feats, pos_sameby, pos_diffby, neg_sameby, neg_diffby, distance=distance
+        meta, feats, pos_sameby, pos_diffby, neg_sameby, neg_diffby, distance=None
     )
     pos_sameby, pos_diffby, neg_sameby, neg_diffby = rules
-
-    # Get the distance function for similarity calculations (e.g., cosine),
-    # and the pairs' function that recomputes the same similarities
-    similarity_fn, similarity = similarity_fns(
-        fastap, backend, feats, distance, batch_size, progress_bar, max_workers
-    )
 
     # Reset metadata index for consistent indexing
     meta = meta.reset_index(drop=True).copy()
@@ -444,6 +439,11 @@ def average_precision(
     neg_pairs = find_pairs(meta, sameby=neg_sameby, diffby=neg_diffby)
     if len(neg_pairs) == 0:
         raise UnpairedException("Unable to find negative pairs.")
+
+    _validate_angular_rows(feats, distance, pos_pairs, neg_pairs)
+    similarity_fn, similarity = similarity_fns(
+        fastap, backend, feats, distance, batch_size, progress_bar, max_workers
+    )
 
     # Compute similarities for positive pairs
     logger.info("Computing positive similarities...")

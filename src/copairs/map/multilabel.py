@@ -16,7 +16,7 @@ from copairs.matching import (
     find_pairs_multilabel,
 )
 
-from .filter import prepare_pipeline_input
+from .filter import _validate_angular_rows, prepare_pipeline_input
 from .normalization import normalize_ap
 from .average_precision import attach_pairs, similarity_fns, _warn_no_positive_pairs
 
@@ -142,9 +142,9 @@ def average_precision(
     Parameters
     ----------
     feats : np.ndarray
-        Finite feature matrix, with one row for each row of `meta`. Cosine
-        and absolute cosine require nonzero rows. Correlation requires
-        nonconstant rows.
+        Finite feature matrix, with one row for each row of `meta`. For rows
+        used in a pair, cosine and absolute cosine require nonzero rows and
+        correlation requires nonconstant rows.
     backend : {"numpy", "numba", "cuda"}
         As in :func:`copairs.map.average_precision`. ``"numba"`` also matches
         pairs through an inverted label index (see
@@ -168,12 +168,9 @@ def average_precision(
             f"The multilabel column conflicts with an AP result: {multilabel_col}"
         )
     meta, feats, rules = prepare_pipeline_input(
-        meta, feats, pos_sameby, pos_diffby, neg_sameby, neg_diffby, distance=distance
+        meta, feats, pos_sameby, pos_diffby, neg_sameby, neg_diffby, distance=None
     )
     pos_sameby, pos_diffby, neg_sameby, neg_diffby = rules
-    distance_fn, similarity = similarity_fns(
-        fastap, backend, feats, distance, batch_size, progress_bar, max_workers
-    )
     # Critical!, otherwise the indexing wont work
     meta = meta.reset_index(drop=True).copy()
 
@@ -195,6 +192,11 @@ def average_precision(
 
     logger.info("Dropping dups in negative pairs...")
     neg_pairs = _unique_pairs(neg_pairs)
+
+    _validate_angular_rows(feats, distance, pos_pairs, neg_pairs)
+    distance_fn, similarity = similarity_fns(
+        fastap, backend, feats, distance, batch_size, progress_bar, max_workers
+    )
 
     logger.info("Computing positive similarities...")
     pos_sims = distance_fn(feats, pos_pairs, batch_size)

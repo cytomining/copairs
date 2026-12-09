@@ -55,11 +55,33 @@ def validate_pipeline_input(
         if np.isnan(feats).any():
             raise ValueError("features should not have null values.")
         raise ValueError("features should not have infinite values.")
-    if isinstance(distance, str):
-        if distance in {"cosine", "abs_cosine"} and not feats.any(axis=1).all():
-            raise ValueError(f"{distance} is undefined for zero-norm feature rows.")
-        if distance == "correlation" and (feats.min(axis=1) == feats.max(axis=1)).any():
-            raise ValueError("correlation is undefined for constant feature rows.")
+    _validate_angular_rows(feats, distance)
+
+
+def _validate_angular_rows(
+    feats: np.ndarray, distance: str | Callable | None, *pairs: np.ndarray
+) -> None:
+    """Reject undefined angular rows, limited to the pairs when supplied."""
+    if not isinstance(distance, str):
+        return
+    if distance in {"cosine", "abs_cosine"}:
+        invalid = ~feats.any(axis=1)
+        message = f"{distance} is undefined for zero-norm feature rows."
+    elif distance == "correlation":
+        invalid = feats.min(axis=1) == feats.max(axis=1)
+        message = "correlation is undefined for constant feature rows."
+    else:
+        return
+    if not invalid.any():
+        return
+    if pairs:
+        paired = np.zeros(len(feats), dtype=bool)
+        for pair_set in pairs:
+            paired[pair_set[:, 0]] = True
+            paired[pair_set[:, 1]] = True
+        if not (invalid & paired).any():
+            return
+    raise ValueError(message)
 
 
 def _all_finite(feats: np.ndarray) -> bool:

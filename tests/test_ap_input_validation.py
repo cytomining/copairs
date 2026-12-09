@@ -1,4 +1,4 @@
-"""Feature validation through the public AP entry points."""
+"""Validation and result contracts of the public AP entry points."""
 
 import numpy as np
 import pandas as pd
@@ -41,6 +41,51 @@ def test_ap_rejects_undefined_feature_rows(backend, multilabel, distance, row, m
     feats = np.array([row, [1, 0], [0, 1], [0, 1]], dtype=float)
     with pytest.raises(ValueError, match=match):
         run_ap(feats, multilabel, distance, backend)
+
+
+@pytest.mark.parametrize("backend", ["numpy", "numba"])
+@pytest.mark.parametrize("multilabel", [False, True])
+@pytest.mark.parametrize(
+    "distance, row, match",
+    [
+        ("cosine", [0, 0], "zero-norm"),
+        ("abs_cosine", [0, 0], "zero-norm"),
+        ("correlation", [2, 2], "constant"),
+    ],
+)
+def test_angular_ap_requires_defined_similarity_only_for_pairs(
+    backend, multilabel, distance, row, match, caplog
+):
+    """An angular metric needs a valid feature row at each pair endpoint."""
+    if backend == "numba":
+        pytest.importorskip("numba")
+    groups = ["a", "a", "b", "b", "c"]
+    meta = pd.DataFrame(
+        {
+            "label": [[label] for label in groups] if multilabel else groups,
+            "plate": [1, 1, 1, 1, 2],
+        }
+    )
+    feats = np.array([[1, 0], [1, 0], [0, 1], [0, 1], row], dtype=float)
+    ap = multilabel_average_precision if multilabel else average_precision
+    label_col = ["label"] if multilabel else []
+    options = dict(
+        distance=distance, backend=backend, max_workers=1, progress_bar=False
+    )
+
+    result = ap(meta, feats, ["label"], [], ["plate"], ["label"], *label_col, **options)
+    np.testing.assert_array_equal(result["average_precision"].iloc[:4], [1] * 4)
+    if multilabel:
+        assert len(result) == 4
+    else:
+        assert np.isnan(result.loc[4, "average_precision"])
+        assert result.loc[4, "n_total_pairs"] == 0
+    assert "AP is undefined for 1 profiles with no positive pairs." in caplog.messages
+
+    # With a shared plate, the singleton enters the negative pairs only.
+    meta.loc[4, "plate"] = 1
+    with pytest.raises(ValueError, match=match):
+        ap(meta, feats, ["label"], [], ["plate"], ["label"], *label_col, **options)
 
 
 @pytest.mark.parametrize("multilabel", [False, True])
