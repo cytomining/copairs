@@ -30,6 +30,30 @@ def run_map(ap_scores, hierarchical):
     return mean_average_precision(ap_scores, **kwargs)
 
 
+def test_hierarchical_dependence_at_monte_carlo_resolution(monkeypatch):
+    """Distinguish both dependence models at the resolution of sampled p-values."""
+    scores = pd.DataFrame(
+        {"compound": np.repeat(np.arange(1000), 6), "dose": np.tile(np.arange(6), 1000)}
+    )
+    active = scores["compound"] < 80
+    p_min = 1 / 10001
+    scores["p_value"] = np.where(active, p_min, 1.0)
+    monkeypatch.setattr(map_module, "get_map_pvalue", lambda **kwargs: scores.copy())
+    args = (scores, ["compound", "dose"], 10000, 0.05)
+
+    default = mean_average_precision_hierarchical(*args, hierarchical_by=["compound"])
+    np.testing.assert_array_equal(default["below_corrected_p"], active)
+    arbitrary = mean_average_precision_hierarchical(
+        *args, hierarchical_by=["compound"], dependence="arbitrary"
+    )
+    np.testing.assert_allclose(default.loc[active, "stage1_p_value"], p_min)
+    np.testing.assert_allclose(
+        default.loc[active, "corrected_p_value"], p_min * 1000 / 80
+    )
+    assert not arbitrary["below_corrected_p"].any()
+    assert arbitrary["stage1_corrected_p_value"].iloc[0] == pytest.approx(0.05613542)
+
+
 class TestHierarchicalFDR:
     """Tests for hierarchical FDR correction in mean_average_precision."""
 
@@ -157,6 +181,7 @@ class TestHierarchicalFDR:
             null_size=1000,
             threshold=threshold,
             progress_bar=False,
+            dependence="arbitrary",
         )
 
         # Two tested leaves in A and two tested families. The group p-value
@@ -191,7 +216,8 @@ class TestHierarchicalFDR:
         if nonsig_mask.any():
             assert (result.loc[nonsig_mask, "corrected_p_value"] == 1.0).all()
 
-    def test_recompute_hierarchical_correction(self):
+    @pytest.mark.parametrize("dependence", ["prds", "arbitrary"])
+    def test_recompute_hierarchical_correction(self, dependence):
         """Recompute at a new threshold from raw p-values and keep row labels."""
         scores = pd.DataFrame(
             {
@@ -204,9 +230,15 @@ class TestHierarchicalFDR:
             index=pd.Index([9, 3, 9], name="profile"),
         )
         grouping = (["compound"], ["compound", "dose"])
-        first = apply_hierarchical_fdr_correction(scores, *grouping, threshold=0.05)
-        redone = apply_hierarchical_fdr_correction(first, *grouping, threshold=0.1)
-        expected = apply_hierarchical_fdr_correction(scores, *grouping, threshold=0.1)
+        first = apply_hierarchical_fdr_correction(
+            scores, *grouping, threshold=0.03, dependence=dependence
+        )
+        redone = apply_hierarchical_fdr_correction(
+            first, *grouping, threshold=0.1, dependence=dependence
+        )
+        expected = apply_hierarchical_fdr_correction(
+            scores, *grouping, threshold=0.1, dependence=dependence
+        )
 
         pd.testing.assert_index_equal(redone.index, scores.index)
         pd.testing.assert_frame_equal(redone, expected)
@@ -244,6 +276,24 @@ class TestHierarchicalFDR:
         kwargs = {"hierarchical_by": ["compound"]} if hierarchical else {}
         with pytest.raises(ValueError, match="threshold"):
             score(scores, ["compound", "dose"], 0, True, **kwargs)
+
+    def test_hierarchical_rejects_invalid_dependence_without_draws(self, monkeypatch):
+        """Validate the requested dependence model before computing scores."""
+        scores = pd.DataFrame({"compound": ["A"], "dose": [1]})
+        monkeypatch.setattr(
+            map_module,
+            "get_map_pvalue",
+            lambda **kw: pytest.fail("scores computed before dependence validation"),
+        )
+        with pytest.raises(ValueError, match="dependence"):
+            mean_average_precision_hierarchical(
+                scores,
+                ["compound", "dose"],
+                0,
+                0.05,
+                hierarchical_by=["compound"],
+                dependence="invalid",
+            )
 
     @pytest.mark.parametrize("hierarchical", [False, True])
     @pytest.mark.parametrize(

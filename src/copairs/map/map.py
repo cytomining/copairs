@@ -22,6 +22,7 @@ from copairs.map.hierarchical_fdr import (
     check_fdr_threshold,
     check_group_columns,
     apply_fdr_correction,
+    check_fdr_dependence,
     check_hierarchical_by,
     apply_hierarchical_fdr_correction,
 )
@@ -567,6 +568,7 @@ def mean_average_precision_hierarchical(
     progress_bar: bool = True,
     max_workers: Optional[int] = None,
     *,
+    dependence: str = "prds",
     pos_pairs: Optional[np.ndarray] = None,
     null: str = "permutation",
     pairs: dict | None = None,
@@ -598,7 +600,7 @@ def mean_average_precision_hierarchical(
         Number of samples in the null distribution for significance testing.
     threshold : float
         Target family FDR and selective within-family FDR. Both stages use
-        this threshold.
+        this threshold, which must be between 0 and 1 inclusive.
     seed : int or None, default 0
         Reproducible seed; None requests fresh randomness once per run.
     hierarchical_by : list
@@ -611,6 +613,9 @@ def mean_average_precision_hierarchical(
     max_workers : int
         Threads for permutation groups or the copied null's NumPy sampler.
         See `get_map_pvalue` for backend-specific defaults.
+    dependence : {"prds", "arbitrary"}, default "prds"
+        Use `"prds"` for independent or positively regression dependent
+        p-values, or `"arbitrary"` for the dependence-adjusted procedure.
     pos_pairs : np.ndarray, optional
         Positive pairs used to compute the AP scores, for ``null="joint"``;
         see `get_map_pvalue`. Needed there when a group's positives are not
@@ -635,8 +640,8 @@ def mean_average_precision_hierarchical(
         - `corrected_p_value`: Leaf adjusted value at the supplied `threshold`.
         - `below_p`: Boolean indicating if the p-value is below the threshold.
         - `below_corrected_p`: Boolean indicating if the corrected p-value is below the threshold.
-        - `stage1_p_value`: Bonferroni p-value for the family intersection null.
-        - `stage1_corrected_p_value`: BY-adjusted Stage 1 p-value.
+        - `stage1_p_value`: P-value for the family intersection null.
+        - `stage1_corrected_p_value`: Adjusted Stage 1 p-value.
         - `stage1_significant`: Whether the group passed Stage 1.
 
     Raises
@@ -657,6 +662,7 @@ def mean_average_precision_hierarchical(
 
     """
     check_fdr_threshold(threshold)
+    check_fdr_dependence(dependence)
     if hierarchical_by is None:
         raise ValueError("hierarchical_by is required for hierarchical correction")
     sameby = check_group_columns(sameby, "sameby", ap_scores)
@@ -691,6 +697,10 @@ def mean_average_precision_hierarchical(
         )
     else:
         map_scores = apply_hierarchical_fdr_correction(
-            map_scores, hierarchical_by, sameby, threshold=threshold
+            map_scores,
+            hierarchical_by,
+            sameby,
+            threshold=threshold,
+            dependence=dependence,
         )
     return _mark_significance(map_scores, threshold)
