@@ -74,7 +74,11 @@ def check_hierarchical_by(hierarchical_by: list[str], sameby: list[str]) -> None
 
 def check_fdr_threshold(threshold: float) -> None:
     """Require a finite target in the closed unit interval."""
-    if not isinstance(threshold, Real) or not 0 <= threshold <= 1:
+    if (
+        isinstance(threshold, (bool, np.bool_))
+        or not isinstance(threshold, Real)
+        or not 0 <= threshold <= 1
+    ):
         raise ValueError("threshold must be a finite number between 0 and 1.")
 
 

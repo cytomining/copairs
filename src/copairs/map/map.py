@@ -487,7 +487,8 @@ def mean_average_precision(
     null_size : int
         Number of samples in the null distribution for significance testing.
     threshold : float
-        p-value threshold for identifying significant MaP scores.
+        P-value threshold for identifying significant mAP scores, between 0
+        and 1 inclusive.
     seed : int or None, default 0
         Reproducible seed; None requests fresh randomness once per run.
     progress_bar : bool
@@ -531,6 +532,7 @@ def mean_average_precision(
     mean_average_precision_hierarchical : For hierarchical FDR correction with grouped data.
 
     """
+    check_fdr_threshold(threshold)
     # Step 1: Compute mAP scores and p-values
     map_scores = get_map_pvalue(
         ap_scores=ap_scores,

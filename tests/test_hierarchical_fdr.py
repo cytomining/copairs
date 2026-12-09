@@ -214,7 +214,9 @@ class TestHierarchicalFDR:
         assert redone["below_corrected_p"].tolist() == [True, False, False]
         assert first["below_corrected_p"].tolist() == [False, False, False]
 
-    @pytest.mark.parametrize("threshold", [-0.01, 1.01, np.inf, np.nan, None])
+    @pytest.mark.parametrize(
+        "threshold", [-0.01, 1.01, np.inf, np.nan, None, True, np.bool_(False)]
+    )
     def test_hierarchical_rejects_invalid_threshold(self, threshold):
         """Reject a threshold outside the unit interval before correction."""
         scores = pd.DataFrame({"compound": ["A"], "dose": [1], "p_value": [0.01]})
@@ -223,7 +225,10 @@ class TestHierarchicalFDR:
                 scores, ["compound"], ["compound", "dose"], threshold=threshold
             )
 
-    def test_hierarchical_rejects_invalid_threshold_without_draws(self, monkeypatch):
+    @pytest.mark.parametrize("hierarchical", [False, True])
+    def test_map_rejects_boolean_threshold_without_draws(
+        self, monkeypatch, hierarchical
+    ):
         """Apply the same threshold validation in scores-only mode."""
         scores = pd.DataFrame({"compound": ["A"], "dose": [1]})
         monkeypatch.setattr(
@@ -231,10 +236,14 @@ class TestHierarchicalFDR:
             "get_map_pvalue",
             lambda **kw: pytest.fail("scores computed before threshold validation"),
         )
+        score = (
+            mean_average_precision_hierarchical
+            if hierarchical
+            else mean_average_precision
+        )
+        kwargs = {"hierarchical_by": ["compound"]} if hierarchical else {}
         with pytest.raises(ValueError, match="threshold"):
-            mean_average_precision_hierarchical(
-                scores, ["compound", "dose"], 0, np.nan, hierarchical_by=["compound"]
-            )
+            score(scores, ["compound", "dose"], 0, True, **kwargs)
 
     @pytest.mark.parametrize("hierarchical", [False, True])
     @pytest.mark.parametrize(
