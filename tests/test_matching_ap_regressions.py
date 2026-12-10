@@ -121,37 +121,48 @@ def test_relation_nan_is_missing_in_multilabel_matching():
         }
 
 
-@pytest.mark.parametrize("source", ["pandas", "duckdb"])
+@pytest.mark.parametrize("backend", ["numpy", "numba"])
+@pytest.mark.parametrize("source", ["pandas", "duckdb-list", "duckdb-array"])
 @pytest.mark.parametrize(
-    "missing, missing_sql, label, other",
-    [(np.nan, "'NaN'::DOUBLE", 1.0, 2.0), (None, "NULL", "x", "y")],
+    "missing, missing_sql, label, other, sql_type",
+    [
+        (np.nan, "'NaN'::DOUBLE", 1.0, 2.0, "DOUBLE"),
+        (None, "NULL", "x", "y", "VARCHAR"),
+    ],
     ids=["float-nan", "string-null"],
 )
 def test_shared_and_distinct_label_lists_ignore_missing_elements(
-    source, missing, missing_sql, label, other
+    source, backend, missing, missing_sql, label, other, sql_type
 ):
-    """Differences between present lists must involve known label elements."""
-    with duckdb.connect(":memory:") as connection:
-        if source == "duckdb":
+    """Label lists that differ only in missing elements count as equal.
+
+    Differences between paired lists must involve known labels, and a NULL
+    list holds no labels.
+    """
+    if backend == "numba":
+        pytest.importorskip("copairs.fastap.multilabel")
+    args = (["targets"], ["targets"], "targets")
+    if source == "pandas":
+        frame = pd.DataFrame(
+            {"targets": [[missing, label], [label, missing], [label, other], None]}
+        )
+        pairs, keys, counts = find_pairs_multilabel(frame, *args, backend=backend)
+    else:
+        cast = f"::{sql_type}[2]" if source == "duckdb-array" else ""
+        with duckdb.connect(":memory:") as connection:
             frame = connection.sql(
                 f"""
-                SELECT * FROM (VALUES
-                    (0, [{missing_sql}, $label]), (1, [$label]),
-                    (2, [$label, $other])
+                SELECT "index", targets{cast} AS targets FROM (VALUES
+                    (0, [{missing_sql}, $label]), (1, [$label, {missing_sql}]),
+                    (2, [$label, $other]), (3, NULL)
                 ) AS input("index", targets)
                 """,
                 params={"label": label, "other": other},
             )
-        else:
-            frame = pd.DataFrame(
-                {"targets": [[missing, label], [label], [label, other]]}
-            )
-        pairs, keys, counts = find_pairs_multilabel(
-            frame, ["targets"], ["targets"], "targets"
-        )
-        assert sorted(map(tuple, pairs)) == [(0, 2), (1, 2)]
-        assert keys.tolist() == [label]
-        assert counts.tolist() == [2]
+            pairs, keys, counts = find_pairs_multilabel(frame, *args, backend=backend)
+    assert sorted(map(tuple, pairs)) == [(0, 2), (1, 2)]
+    assert keys.tolist() == [label]
+    assert counts.tolist() == [2]
 
 
 def test_matching_accepts_a_relation_on_its_own_connection():
