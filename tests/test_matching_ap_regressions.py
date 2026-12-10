@@ -134,19 +134,34 @@ def test_relation_nan_is_missing_in_multilabel_matching():
 def test_shared_and_distinct_label_lists_ignore_missing_elements(
     source, backend, missing, missing_sql, label, other, sql_type
 ):
-    """Label lists that differ only in missing elements count as equal.
+    """Matching compares only the known elements of label lists.
 
-    Differences between paired lists must involve known labels, and a NULL
-    list holds no labels.
+    Lists that differ only in missing elements count as equal, and a NULL
+    list holds no labels, whichever rules use the label column.
     """
     if backend == "numba":
         pytest.importorskip("copairs.fastap.multilabel")
-    args = (["targets"], ["targets"], "targets")
+
+    def check(frame):
+        def find(sameby, diffby):
+            return find_pairs_multilabel(
+                frame, sameby, diffby, "targets", backend=backend
+            )
+
+        pairs, keys, counts = find(["targets"], ["targets"])
+        assert sorted(map(tuple, pairs)) == [(0, 2), (1, 2), (2, 4)]
+        assert keys.tolist() == [label, other]
+        assert counts.tolist() == [2, 1]
+        pairs, keys, counts = find(["targets"], [])
+        assert sorted(map(tuple, pairs)) == [(0, 1), (0, 2), (1, 2), (2, 4)]
+        assert keys.tolist() == [label, other]
+        assert counts.tolist() == [3, 1]
+        pairs = find([], ["targets"])
+        assert sorted(map(tuple, pairs)) == [(0, 4), (1, 4)]
+
     if source == "pandas":
-        frame = pd.DataFrame(
-            {"targets": [[missing, label], [label, missing], [label, other], None]}
-        )
-        pairs, keys, counts = find_pairs_multilabel(frame, *args, backend=backend)
+        lists = [[missing, label], [label, missing], [label, other], None]
+        check(pd.DataFrame({"targets": [*lists, [other, missing]]}))
     else:
         cast = f"::{sql_type}[2]" if source == "duckdb-array" else ""
         with duckdb.connect(":memory:") as connection:
@@ -154,15 +169,12 @@ def test_shared_and_distinct_label_lists_ignore_missing_elements(
                 f"""
                 SELECT "index", targets{cast} AS targets FROM (VALUES
                     (0, [{missing_sql}, $label]), (1, [$label, {missing_sql}]),
-                    (2, [$label, $other]), (3, NULL)
+                    (2, [$label, $other]), (3, NULL), (4, [$other, {missing_sql}])
                 ) AS input("index", targets)
                 """,
                 params={"label": label, "other": other},
             )
-            pairs, keys, counts = find_pairs_multilabel(frame, *args, backend=backend)
-    assert sorted(map(tuple, pairs)) == [(0, 2), (1, 2)]
-    assert keys.tolist() == [label]
-    assert counts.tolist() == [2]
+            check(frame)
 
 
 def test_matching_accepts_a_relation_on_its_own_connection():
