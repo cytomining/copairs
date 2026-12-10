@@ -904,6 +904,13 @@ def _find_pairs_multilabel_sql(
     with _matching_source(dframe, columns, multilabel_col) as (source, row, aliases):
         # Join on the other metadata rules before expanding shared labels.
         label = aliases[multilabel_col]
+        if shared and multilabel_col in diffby:
+            # List inequality compares NULL elements, while list_intersect
+            # ignores them. Remove them before comparing the whole lists.
+            source = source.project(
+                f"* REPLACE (list_filter({label}, lambda item: item IS NOT NULL) "
+                f"AS {label})"
+            )
         candidates = _matching_candidates(source, row, aliases, sameby, diffby)
         if not shared:
             # DuckDB can return an empty intersection when the right list is NULL.
