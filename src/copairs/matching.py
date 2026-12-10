@@ -730,17 +730,11 @@ def _matching_source(dframe, columns, multilabel_col=None):
         ]
         source = dframe.filter(" AND ".join(known)) if known else dframe
         if multilabel_col is not None:
-            dtype = types.get(multilabel_col.encode().lower())
-            if (
-                dtype is not None
-                and dtype.id in {"list", "array"}
-                and dict(dtype.children)["child"].id in float_types
-            ):
-                label = aliases[multilabel_col]
-                source = source.project(
-                    f"* REPLACE (list_filter({label}, lambda item: NOT isnan(item)) "
-                    f"AS {label})"
-                )
+            source = _known_label_elements(
+                source,
+                aliases[multilabel_col],
+                types.get(multilabel_col.encode().lower()),
+            )
         yield source, row, aliases
         return
 
@@ -755,7 +749,29 @@ def _matching_source(dframe, columns, multilabel_col=None):
         frame[name] = _as_label_lists(frame[name])
     frame["copairs_row_id"] = row_ids
     with duckdb.connect(":memory:") as connection:
-        yield connection.from_df(frame), "copairs_row_id", aliases
+        source = connection.from_df(frame)
+        if multilabel_col is not None:
+            name = aliases[multilabel_col]
+            source = _known_label_elements(
+                source, name, dict(zip(source.columns, source.types))[name]
+            )
+        yield source, "copairs_row_id", aliases
+
+
+def _known_label_elements(source, label, dtype):
+    """Drop missing elements (NULL, and NaN in float lists) from label lists.
+
+    Matching then compares only known labels: list_intersect ignores NULL
+    elements, but whole-list inequality would compare them.
+    """
+    if dtype is None or dtype.id not in {"list", "array"}:
+        return source
+    keep = "item IS NOT NULL"
+    if dict(dtype.children)["child"].id in {"float", "double"}:
+        keep += " AND NOT isnan(item)"
+    return source.project(
+        f"* REPLACE (list_filter({label}, lambda item: {keep}) AS {label})"
+    )
 
 
 def _matching_candidates(source, row, aliases, sameby, diffby):
@@ -904,13 +920,6 @@ def _find_pairs_multilabel_sql(
     with _matching_source(dframe, columns, multilabel_col) as (source, row, aliases):
         # Join on the other metadata rules before expanding shared labels.
         label = aliases[multilabel_col]
-        if shared and multilabel_col in diffby:
-            # List inequality compares NULL elements, while list_intersect
-            # ignores them. Remove them before comparing the whole lists.
-            source = source.project(
-                f"* REPLACE (list_filter({label}, lambda item: item IS NOT NULL) "
-                f"AS {label})"
-            )
         candidates = _matching_candidates(source, row, aliases, sameby, diffby)
         if not shared:
             # DuckDB can return an empty intersection when the right list is NULL.
