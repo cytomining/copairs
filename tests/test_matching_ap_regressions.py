@@ -121,6 +121,62 @@ def test_relation_nan_is_missing_in_multilabel_matching():
         }
 
 
+@pytest.mark.parametrize("backend", ["numpy", "numba"])
+@pytest.mark.parametrize("source", ["pandas", "duckdb-list", "duckdb-array"])
+@pytest.mark.parametrize(
+    "missing, missing_sql, label, other, sql_type",
+    [
+        (np.nan, "'NaN'::DOUBLE", 1.0, 2.0, "DOUBLE"),
+        (None, "NULL", "x", "y", "VARCHAR"),
+    ],
+    ids=["float-nan", "string-null"],
+)
+def test_shared_and_distinct_label_lists_ignore_missing_elements(
+    source, backend, missing, missing_sql, label, other, sql_type
+):
+    """Matching compares only the known elements of label lists.
+
+    Lists that differ only in missing elements count as equal, and a NULL
+    list holds no labels, whichever rules use the label column.
+    """
+    if backend == "numba":
+        pytest.importorskip("copairs.fastap.multilabel")
+
+    def check(frame):
+        def find(sameby, diffby):
+            return find_pairs_multilabel(
+                frame, sameby, diffby, "targets", backend=backend
+            )
+
+        pairs, keys, counts = find(["targets"], ["targets"])
+        assert sorted(map(tuple, pairs)) == [(0, 2), (1, 2), (2, 4)]
+        assert keys.tolist() == [label, other]
+        assert counts.tolist() == [2, 1]
+        pairs, keys, counts = find(["targets"], [])
+        assert sorted(map(tuple, pairs)) == [(0, 1), (0, 2), (1, 2), (2, 4)]
+        assert keys.tolist() == [label, other]
+        assert counts.tolist() == [3, 1]
+        pairs = find([], ["targets"])
+        assert sorted(map(tuple, pairs)) == [(0, 4), (1, 4)]
+
+    if source == "pandas":
+        lists = [[missing, label], [label, missing], [label, other], None]
+        check(pd.DataFrame({"targets": [*lists, [other, missing]]}))
+    else:
+        cast = f"::{sql_type}[2]" if source == "duckdb-array" else ""
+        with duckdb.connect(":memory:") as connection:
+            frame = connection.sql(
+                f"""
+                SELECT "index", targets{cast} AS targets FROM (VALUES
+                    (0, [{missing_sql}, $label]), (1, [$label, {missing_sql}]),
+                    (2, [$label, $other]), (3, NULL), (4, [$other, {missing_sql}])
+                ) AS input("index", targets)
+                """,
+                params={"label": label, "other": other},
+            )
+            check(frame)
+
+
 def test_matching_accepts_a_relation_on_its_own_connection():
     """Queries involving a relation use the connection that owns the relation."""
     with duckdb.connect(":memory:") as connection:
