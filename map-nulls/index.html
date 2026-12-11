@@ -1,0 +1,1443 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Find pairs and compute metrics between them">
+      
+      
+      
+      
+        <link rel="prev" href="..">
+      
+      
+        <link rel="next" href="../ap-null-sampling/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.0">
+    
+    
+      
+        <title>mAP Null Distributions - copairs</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.618322db.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/_mkdocstrings.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#map-null-distributions" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="copairs" class="md-header__button md-logo" aria-label="copairs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            copairs
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              mAP Null Distributions
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/cytomining/copairs" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    GitHub
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="copairs" class="md-nav__button md-logo" aria-label="copairs" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    copairs
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/cytomining/copairs" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    GitHub
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guides
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Guides
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    mAP Null Distributions
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    mAP Null Distributions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#permutation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Permutation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#joint" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Joint
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#copied" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Copied
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#multilabel-component-permutation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Multilabel component permutation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#accelerate-joint-and-permutation-sampling" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Accelerate joint and permutation sampling
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#numerical-policy-and-reproducibility" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Numerical policy and reproducibility
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#per-call-permutation-resources" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Per-call permutation resources
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ap-null-sampling/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AP Null Sampling
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ap-performance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AP Performance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cuda/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    GPU Acceleration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../migration-0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Migrating to 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../release-next/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Upcoming release changes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../migration-0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Migrating to 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../release-0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    0.6.0 Real-Data Comparisons
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Examples
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Examples
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../examples/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../examples/finding_pairs/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Finding Pairs
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../examples/phenotypic_activity/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    mAP for phenotypic activity assessment
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../examples/phenotypic_consistency/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    mAP for phenotypic consistency assessment
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../examples/null_size/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Determining null size for mAP p-value calculation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../examples/null_comparison/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Comparing mAP null distributions
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    API Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/matching/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    matching
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/compute/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    compute
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/map/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api/replicating/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    replicating
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#permutation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Permutation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#joint" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Joint
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#copied" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Copied
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#multilabel-component-permutation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Multilabel component permutation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#accelerate-joint-and-permutation-sampling" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Accelerate joint and permutation sampling
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#numerical-policy-and-reproducibility" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Numerical policy and reproducibility
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#per-call-permutation-resources" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Per-call permutation resources
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="map-null-distributions">mAP null distributions<a class="headerlink" href="#map-null-distributions" title="Permanent link">&para;</a></h1>
+<p><code>mean_average_precision</code>, <code>mean_average_precision_hierarchical</code> and
+<code>get_map_pvalue</code> take <code>null=</code>, the null of a group's mAP. All three count null
+mAPs <code>&gt;=</code> the observed mAP, so an mAP equal to an atom of the null (e.g.
+perfect retrieval) counts the atom. The models make different dependence
+assumptions. Calibration depends on the experimental design.</p>
+<h2 id="permutation">Permutation<a class="headerlink" href="#permutation" title="Permanent link">&para;</a></h2>
+<p><code>"permutation"</code> (default) tests exchangeability. For single-label APs, members
+ranked against identical reference sets form a block, such as a plate's
+replicates and controls. The pool contains those members and references. On
+each draw, the model preserves the number of group members in every block,
+relabels profiles, and recomputes mAP from the observed similarities. This
+retains the dependence between rank lists. The model ranks each relabelled
+profile against the unlabelled profiles in its block.</p>
+<p>The model uses the original positive and negative rules to construct the graph
+and pools. During each draw, it assigns profiles to roles on the original
+positive graph, including non-complete graphs, without reapplying those rules
+to fixed metadata. Layout rules such as <code>neg_diffby=["g", "plate"]</code> or
+<code>pos_diffby=["plate"]</code> need not hold after relabelling.</p>
+<p>All positive edges must stay inside the tested group. For singleton groups
+with positives in other groups, use <code>"joint"</code> to obtain the profile's AP null.
+For example, that applies to one profile per guide with positives defined by
+gene. When computing permutation mAP, pass the frame from <code>average_precision</code>,
+which carries the pairs used to compute the APs.</p>
+<div class="highlight"><pre><span></span><code><span class="n">ap</span> <span class="o">=</span> <span class="n">copairs</span><span class="o">.</span><span class="n">map</span><span class="o">.</span><span class="n">average_precision</span><span class="p">(</span><span class="n">meta</span><span class="p">,</span> <span class="n">feats</span><span class="p">,</span> <span class="o">...</span><span class="p">)</span>
+<span class="n">result</span> <span class="o">=</span> <span class="n">copairs</span><span class="o">.</span><span class="n">map</span><span class="o">.</span><span class="n">mean_average_precision</span><span class="p">(</span>
+    <span class="n">ap</span><span class="p">,</span> <span class="n">sameby</span><span class="p">,</span> <span class="n">null_size</span><span class="o">=</span><span class="mi">10_000</span><span class="p">,</span> <span class="n">threshold</span><span class="o">=</span><span class="mf">0.05</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="mi">0</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>The frame carries its pairs in <code>ap.attrs["copairs_pairs"]</code> through filtering
+and copying. Supply <code>pairs=</code> or recompute AP after saving, pickling, or
+concatenating frames from different AP calls. Use
+<code>average_precision(..., return_pairs=True)</code> to return the dictionary with
+<code>"pos"</code>, <code>"neg"</code>, and <code>"similarity"</code> entries. Explicit <code>pairs=</code> takes precedence
+over attached pairs. Use <code>pairs["pos"]</code> for raw joint pairs.
+Keep the original AP index, matching pairs and complete tested groups or labels.
+Pair/count/layout checks do not establish source identity or group completeness.
+Filter whole groups. Recompute AP when removing members of a tested group.
+Copies share the dictionary, backing features, and pair arrays. Keep them
+unchanged between AP calculation and testing. The frame retains the features
+and every positive and negative pair at 8 bytes per pair for any null. Use
+<code>ap.attrs.pop("copairs_pairs")</code> to remove its reference to them. Multilabel APs carry pair dictionaries
+with the same lifecycle contract and use the component model described below.
+The permutation model recomputes similarities from the features. Use <code>"joint"</code>
+or <code>"copied"</code> for distances that estimate their scale from each batch of pairs
+(<code>seuclidean</code>, <code>mahalanobis</code>).
+Custom similarities must give the same value for a pair regardless of
+batch size or unrelated pairs in that batch.
+The permutation model supports shared references across separate groups. Within
+a single-label group, use identical or disjoint reference sets.</p>
+<p>The model assumes exchangeability between the group's profiles and their
+references. It can produce a null that is too narrow when replicates share
+structure the references lack, such as a well, clone, or batch. Match references
+to that structure with <code>neg_sameby</code> or test whole units. The cost of recomputing
+mAP grows with group size.</p>
+<h2 id="joint">Joint<a class="headerlink" href="#joint" title="Permanent link">&para;</a></h2>
+<p><code>"joint"</code> samples the members' APs together. The model uses one random number
+in both members' rank lists for a positive pair inside the group, so the null
+narrows as replicates are added. Other similarities are treated as
+independent, which real profiles are not (members share references, and
+some profiles are close to many others), so on real data it can give too
+small p-values for groups of many replicates. It takes each group's
+positive pairs from the attached pairs (or <code>pairs=</code>, <code>pos_pairs=</code>), so
+positives in other groups stay private to each member. Multi-member groups
+require actual pairs to identify their graph. Singletons
+can use counts alone. Explicit <code>pos_pairs=</code> must agree with an available
+selected pair dictionary. Copairs raises an error when it lacks required pair
+information.
+Equivalent signatures share simulation draws and correlated Monte Carlo errors.</p>
+<h2 id="copied">Copied<a class="headerlink" href="#copied" title="Permanent link">&para;</a></h2>
+<p><code>"copied"</code> retains the earlier statistical model. The model draws APs per
+<code>(n_pos_pairs, n_total_pairs)</code> configuration and averages the members' values
+for each group. Members with equal pair counts share one draw, so the null
+does not narrow with replicates. Copairs streams the AP draws in chunks.
+See <a href="../ap-null-sampling/">AP null sampling</a> for seeds and backends.</p>
+<h2 id="multilabel-component-permutation">Multilabel component permutation<a class="headerlink" href="#multilabel-component-permutation" title="Permanent link">&para;</a></h2>
+<p><code>map.multilabel.average_precision</code> attaches a pair dictionary with additional
+profile/label mappings (<code>"profile"</code>, <code>"row_key"</code>, <code>"keys"</code>, <code>"label_col"</code>) and a
+lazy <code>"_lone"</code> pair function. The <code>"label_col"</code> entry selects the multilabel
+permutation path. Each AP row represents one (source profile, label) pair.
+Group by the label column. Positive pairs index expanded AP rows. Negatives index
+source profiles. Joint sampling uses the attached positive AP-row graph.</p>
+<p>For multilabel permutation, pools are connected components of the original
+negative-pair graph. A draw keeps the tested label's member count in each
+component, assigns its members' positive-graph roles to sampled profiles, and
+retains every other label. Negatives come from the original negatives plus
+pairs sharing only the tested label, excluding the selected receivers. Their
+counts can change between draws. The label column must appear in <code>neg_diffby</code>
+and not <code>neg_sameby</code>.</p>
+<p>This model accepts overlapping-but-different member reference
+sets that the single-label block model rejects. For profiles labelled <code>A</code>,
+<code>A+B</code>, <code>B</code>, <code>C</code>, the A members have references <code>{B, C}</code> and <code>{C}</code>. Their negative
+graph connects all four profiles, allowing A to move to two of them per draw.
+Other labels stay attached to their profiles, but A's overlap with them can
+change, so the model tests label placement. Profiles must be exchangeable
+within each component. Use <code>neg_sameby</code> to separate plate or batch structure
+where needed.</p>
+<h2 id="accelerate-joint-and-permutation-sampling">Accelerate joint and permutation sampling<a class="headerlink" href="#accelerate-joint-and-permutation-sampling" title="Permanent link">&para;</a></h2>
+<p>Joint and permutation sampling use NumPy by default. To use Numba, install
+the optional extra and pass <code>backend="numba"</code>.</p>
+<div class="highlight"><pre><span></span><code>pip<span class="w"> </span>install<span class="w"> </span><span class="s1">&#39;copairs[numba]&#39;</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="n">result</span> <span class="o">=</span> <span class="n">copairs</span><span class="o">.</span><span class="n">map</span><span class="o">.</span><span class="n">mean_average_precision</span><span class="p">(</span>
+    <span class="n">ap</span><span class="p">,</span> <span class="n">sameby</span><span class="p">,</span> <span class="n">null_size</span><span class="o">=</span><span class="mi">10_000</span><span class="p">,</span> <span class="n">threshold</span><span class="o">=</span><span class="mf">0.05</span><span class="p">,</span> <span class="n">backend</span><span class="o">=</span><span class="s2">&quot;numba&quot;</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>Use <code>backend="auto"</code> to select Numba when it imports and NumPy otherwise.
+An explicit Numba request raises an import error when the extra is unavailable.
+With fixed inputs and seed, both engines give the same draws and p-values for
+joint and permutation sampling, including multilabel permutation.</p>
+<p>The Numba permutation backend normally runs each group's draws on a pool
+thread. When there are too few groups to use the available threads, it can
+parallelize draws within a group. By default, the pool size follows the caller's
+Numba thread count. Set <code>NUMBA_NUM_THREADS</code> to control that count and
+<code>max_workers</code> to set the number of pool workers. The NumPy pool defaults to the
+number of CPUs available to the process, capped at 32.</p>
+<p>For backend selection with the copied null, see
+<a href="../ap-null-sampling/">AP null sampling</a>.</p>
+<h2 id="numerical-policy-and-reproducibility">Numerical policy and reproducibility<a class="headerlink" href="#numerical-policy-and-reproducibility" title="Permanent link">&para;</a></h2>
+<p>See the <a href="../migration-0.6.0/">0.6.0 migration guide</a> for the switch to permutation
+as the default mAP null and the <a href="../migration-0.7.0/">0.7.0 migration guide</a> for
+the change to AP null sampling.</p>
+<ul>
+<li>Public mAP functions default to <code>seed=0</code>. All three nulls use integer seeds
+  in <code>[0, 2**64)</code>. Pass <code>None</code> to resolve fresh entropy once per run.</li>
+<li>With fixed inputs, row identities, seed and software environment, worker counts
+  and computation chunks do not change draws/results.</li>
+<li>For small-mean binomial draws in the joint null, copairs calculates the
+  upper-tail probabilities directly when a uniform is close to one. Seeded
+  draws near a quantile boundary can differ from earlier releases. NumPy and
+  Numba use the same calculation.</li>
+<li>Means accumulate in float64 and are reported in the AP dtype. A null value
+  counts when <code>null &gt;= score - tol</code>, with
+  <code>tol = max(1e-10, 8 * eps(AP dtype) * abs(score))</code>. Closely spaced distinct
+  values can fall within this tolerance.</li>
+<li>Positive draw counts use Monte Carlo <code>(hits + 1)/(draws + 1)</code>, with minimum
+  sampled p-value <code>1/(draws + 1)</code>. The sampler runs all requested draws.</li>
+<li><code>null_size=0</code> requests scores only, after argument/layout validation. P-values
+  and corrected values are <code>NaN</code>. Significance flags are nullable booleans with
+  <code>pd.NA</code>, including hierarchical stage-1 outputs. No sampling or correction runs.</li>
+<li>Rows without usable AP/positive pairs or group keys are excluded with a log
+  warning. No usable groups, invalid data or unsupported layouts raise.</li>
+</ul>
+<h2 id="per-call-permutation-resources">Per-call permutation resources<a class="headerlink" href="#per-call-permutation-resources" title="Permanent link">&para;</a></h2>
+<p>These are the defaults for the three public mAP functions.</p>
+<div class="highlight"><pre><span></span><code><span class="n">max_reference_profiles</span> <span class="o">=</span> <span class="mi">16_384</span>
+<span class="n">pool_memory_budget</span> <span class="o">=</span> <span class="mi">4</span> <span class="o">*</span> <span class="mi">1024</span><span class="o">**</span><span class="mi">3</span>
+<span class="n">key_table_memory_budget</span> <span class="o">=</span> <span class="mi">256</span> <span class="o">*</span> <span class="mi">1024</span><span class="o">**</span><span class="mi">2</span>
+</code></pre></div>
+<p>The reference cap is a non-negative integer counting reference <strong>profile rows
+across all blocks of one tested group</strong>.
+For multilabel APs, it counts the union of the group's components <strong>minus that
+label's members</strong>, summed across all its components. Pool tables include members
+and may therefore be larger than reference-only tables at the same cap.
+Splitting the same references into additional blocks does not reduce that count.
+It is checked before building quadratic pool tables. Raising it can require
+substantially more RAM.</p>
+<p>Copairs uses the positive pool byte budget to schedule concurrent key and rank
+tables by their estimated memory use. One oversized pool may run alone. The
+non-negative key-table budget limits an optional cross-pool reuse table. Set it
+to zero to disable that optimization. Features, layouts, and temporary arrays
+need memory in addition to these budgets. These limits apply per call.</p>
+<p><code>max_workers</code> controls permutation group work and shared-key construction, and
+NumPy sampling for the copied null. Joint sampling, DuckDB, the AP similarity
+thread pool, Numba, and BLAS use their own thread settings.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["content.code.copy"], "search": "../assets/javascripts/workers/search.7a47a382.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.e71a0d61.min.js"></script>
+      
+    
+  </body>
+</html>
