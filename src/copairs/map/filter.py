@@ -315,11 +315,19 @@ def apply_filters(df: pd.DataFrame, query_list: List[str]) -> pd.DataFrame:
 
 def _filter_positions(df: pd.DataFrame, query_list: list[str]) -> np.ndarray:
     combined_query = " & ".join(f"({query})" for query in query_list)
-    # Duplicate labels can hide a reordering. Evaluate against unique row
-    # positions in that case, without changing the metadata returned.
-    source = df if df.index.is_unique else df.reset_index(drop=True)
+    # A sort can discard its index, or duplicate labels can hide a reorder.
+    # Evaluate against unique, non-default positions while leaving index
+    # references in the expression bound to the original labels.
+    source = df.copy(deep=False)
+    source.index = pd.RangeIndex(1, len(df) + 1)
+    labels = {}
+    if "index" not in df.columns:
+        labels["index"] = df.index.to_series(index=source.index)
+    for name in df.index.names:
+        if name is not None and name not in df.columns:
+            labels[name] = df.index.get_level_values(name).to_series(index=source.index)
     try:
-        mask = source.eval(combined_query)
+        mask = source.eval(combined_query, resolvers=[labels])
     except (NameError, SyntaxError, TypeError, ValueError, NotImplementedError) as e:
         raise ValueError(
             f"Invalid combined query expression: {combined_query}. Error: {e}"

@@ -210,7 +210,15 @@ def test_validate_pipeline_input_reports_non_finite_features_in_any_block(monkey
 
 
 @pytest.mark.parametrize("index", [range(4), [7, 7, 7, 7]])
-@pytest.mark.parametrize("query", ["plate.dropna() == 2", "plate.sort_values() == 2"])
+@pytest.mark.parametrize(
+    "query",
+    [
+        "plate.dropna() == 2",
+        "plate.sort_values() == 2",
+        "plate.sort_values(ignore_index=True) == 2",
+        "plate.sort_values().reset_index(drop=True) == 2",
+    ],
+)
 def test_query_mask_preserves_source_positions(index, query):
     """A shortened or reordered mask cannot index the original rows."""
     meta = pd.DataFrame({"plate": [np.nan, 1, 2, 2]}, index=index)
@@ -219,3 +227,12 @@ def test_query_mask_preserves_source_positions(index, query):
     np.testing.assert_array_equal(selected, feats[2:])
     with pytest.raises(ValueError, match="row order"):
         prepare_pipeline_input(meta, feats, [query])
+
+
+def test_query_duplicate_index_preserves_labels():
+    """Index comparisons must use the original index labels."""
+    meta = pd.DataFrame({"plate": [2, 1, 2, 1]}, index=[3, 3, 1, 1])
+    _, selected, _ = prepare_pipeline_input(
+        meta, np.eye(4), ["plate > 0 and index == 1"]
+    )
+    np.testing.assert_array_equal(selected, np.eye(4)[2:])
