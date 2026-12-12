@@ -252,7 +252,8 @@ def pairwise_manhattan(x_sample: np.ndarray, y_sample: np.ndarray) -> np.ndarray
     np.ndarray
         A 1D array of inverse Manhattan distance scores (scaled to range 0-1).
     """
-    m_dist = np.sum(np.abs(row_differences(x_sample, y_sample)), axis=1)
+    delta = row_differences(x_sample, y_sample)
+    m_dist = np.sum(np.abs(delta, out=delta.real), axis=1)
     return 1 / (1 + m_dist)
 
 
@@ -271,7 +272,8 @@ def pairwise_chebyshev(x_sample: np.ndarray, y_sample: np.ndarray) -> np.ndarray
     np.ndarray
         A 1D array of inverse Chebyshev distance scores (scaled to range 0-1).
     """
-    c_dist = np.max(np.abs(row_differences(x_sample, y_sample)), axis=1)
+    delta = row_differences(x_sample, y_sample)
+    c_dist = np.max(np.abs(delta, out=delta.real), axis=1)
     return 1 / (1 + c_dist)
 
 
