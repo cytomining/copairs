@@ -91,6 +91,11 @@ def stream_key(seed: int, obj, suffix: str = "") -> tuple[np.uint64, np.uint64]:
     return np.uint64(word & 0xFFFFFFFF), np.uint64(word >> 32)
 
 
+def check_batch_size(batch_size: int) -> int:
+    """Validate the pair count per similarity batch before allocating scores."""
+    return _check_integer(batch_size, "batch_size must be a positive integer", low=1)
+
+
 def check_max_workers(max_workers):
     """Validate concurrency before dispatch, including scores-only calls."""
     if max_workers is None:

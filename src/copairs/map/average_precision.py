@@ -416,6 +416,7 @@ def average_precision(
     may involve one column and constants; comparing two columns raises a
     ``ValueError``. Copairs combines filters from all four rules with AND.
     """
+    batch_size = compute.check_batch_size(batch_size)
     fastap = backend_module(backend)
 
     meta, feats, rules = prepare_pipeline_input(

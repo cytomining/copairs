@@ -15,6 +15,7 @@ from copairs.nulls.common import (
     resolve_seed,
     score_vector,
     check_null_size,
+    check_batch_size,
     check_max_workers,
 )
 from copairs.nulls.backend import check_backend, resolve_backend
@@ -104,6 +105,7 @@ def batch_processing(
     max_workers = check_max_workers(max_workers)
 
     def batched_fn(feats: np.ndarray, pair_ix: np.ndarray, batch_size: int):
+        batch_size = check_batch_size(batch_size)
         # Total number of pairs to process
         num_pairs = len(pair_ix)
 
