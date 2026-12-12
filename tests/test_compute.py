@@ -129,6 +129,15 @@ def test_integer_distances(metric, dtype):
     np.testing.assert_allclose(similarity(right, left), expected)
 
 
+@pytest.mark.parametrize("high", [2**53, 2**53 + 1])
+def test_int64_distance_at_float_boundary(high):
+    """Match exact integer subtraction on both sides of the float64 cutoff."""
+    left = np.array([[high], [-high]], dtype=np.int64)
+    right = np.array([[high - 1], [high - 1]], dtype=np.int64)
+    actual = compute.pairwise_manhattan(left, right)
+    np.testing.assert_array_equal(actual, [0.5, 1 / (1 + float(2 * high - 1))])
+
+
 def test_integer_distance_mixed_signs():
     """Mixed signed and unsigned values may span more than a uint64."""
     left = np.array([[-(2**63)], [2**63 - 1]], dtype=np.int64)

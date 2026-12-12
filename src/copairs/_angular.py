@@ -7,7 +7,13 @@ def row_differences(left: np.ndarray, right: np.ndarray) -> np.ndarray:
     """Subtract paired features without integer wraparound or loss of small gaps."""
     if left.dtype.kind not in "iub" or right.dtype.kind not in "iub":
         return left - right
-    if max(left.dtype.itemsize, right.dtype.itemsize) < 8:
+    # Ordinary integer features are exactly representable in float64.
+    if all(
+        x.dtype.itemsize < 8
+        or not x.size
+        or (-(2**53) <= int(x.min()) and int(x.max()) <= 2**53)
+        for x in (left, right)
+    ):
         return np.subtract(left, right, dtype=np.float64)
 
     # Compute the exact magnitude modulo 2**64 before casting. Converting
