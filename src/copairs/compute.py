@@ -9,7 +9,7 @@ from scipy.spatial.distance import _METRICS_NAMES as SCIPY_METRICS_NAMES
 from scipy.spatial.distance import cdist
 
 from copairs import nulls
-from copairs._angular import center_rows, rescaled_unit_rows, row_differences, unit_rows
+from copairs._angular import unit_rows, center_rows, row_differences, rescaled_unit_rows
 from copairs._parallel import available_cpu_count
 from copairs.nulls.common import (
     resolve_seed,
