@@ -1421,3 +1421,32 @@ def test_permutation_preserves_positional_options(func, positional, keyword_only
     assert [p.name for p in after if p.kind is p.KEYWORD_ONLY] == keyword_only
     assert len(after) == len(positional) + len(keyword_only)
     assert inspect.signature(func).parameters["backend"].default == "numpy"
+
+
+def test_unused_cross_pool_scores():
+    """The shared table also includes pairs that never share a reference pool."""
+    meta = pd.DataFrame(
+        {
+            "g": list("aabbccxy") + [f"z{i}" for i in range(10)],
+            "p": [0, 1, 0, 2, 0, 3, 1, 2] + [0] * 10,
+        }
+    )
+    feats = np.arange(1.0, 19.0)[:, None]
+    feats[[6, 7]] = 0  # Undefined Bray-Curtis between different plates.
+    ap = average_precision(
+        meta, feats, ["g"], [], ["p"], ["g"], distance="braycurtis", progress_bar=False
+    )
+    for seed in (1, 2, 3):
+
+        def score(budget):
+            return mean_average_precision(
+                ap.iloc[:6],
+                ["g"],
+                10,
+                0.05,
+                seed,
+                key_table_memory_budget=budget,
+                progress_bar=False,
+            )
+
+        pd.testing.assert_frame_equal(score(0), score(10_000_000))

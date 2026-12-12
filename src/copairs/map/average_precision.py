@@ -89,19 +89,16 @@ if hasattr(os, "register_at_fork"):
 
 
 def _check_similarities(scores, pairs, distance):
-    """Check float32 scores in blocks, ignoring unused permutation diagonals."""
+    """Check observed scores in blocks before ranking positive or negative pairs."""
     block = 1 << 20
     for start in range(0, len(scores), block):
         finite = np.isfinite(scores[start : start + block])
         if not finite.all():
-            batch = pairs[start : start + block]
-            bad = ~finite & (batch[:, 0] != batch[:, 1])
-            if bad.any():
-                i, j = batch[bad.argmax()]
-                raise ValueError(
-                    f"distance={distance!r} returned non-finite similarities "
-                    f"for profile pair ({i}, {j})"
-                )
+            i, j = pairs[start + finite.argmin()]
+            raise ValueError(
+                f"distance={distance!r} returned non-finite similarities "
+                f"for profile pair ({i}, {j})"
+            )
 
 
 class _FeatureSimilarity:
@@ -147,7 +144,6 @@ class _FeatureSimilarity:
             out[lo : lo + len(batch)] = self._fn(
                 self.feats[batch[:, 0]], self.feats[batch[:, 1]]
             )
-        _check_similarities(out, pairs, self.distance)
         return out
 
     def _kernel_sims(self, kernels, pairs):
