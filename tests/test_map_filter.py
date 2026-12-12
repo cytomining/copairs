@@ -246,3 +246,14 @@ def test_query_preserves_unnamed_index_levels():
     )
     selected = map_filter.apply_filters(meta, ["ilevel_0 > 5", "ilevel_1 == 'y'"])
     pd.testing.assert_frame_equal(selected, meta.iloc[[1]])
+
+
+def test_query_named_index_does_not_expose_positional_level():
+    """An index named well does not define pandas' unnamed ilevel_0."""
+    meta = pd.DataFrame(
+        {"plate": [1, 2, 3, 4]}, index=pd.Index([10, 20, 30, 40], name="well")
+    )
+    expected = map_filter.apply_filters(meta, ["well > 20"])
+    pd.testing.assert_frame_equal(expected, meta.iloc[2:])
+    with pytest.raises(ValueError, match="ilevel_0"):
+        map_filter.apply_filters(meta, ["ilevel_0 > 2"])

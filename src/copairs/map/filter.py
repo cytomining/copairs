@@ -319,7 +319,11 @@ def _filter_positions(df: pd.DataFrame, query_list: list[str]) -> np.ndarray:
     # Evaluate against unique, non-default positions while leaving index
     # references in the expression bound to the original labels.
     source = df.copy(deep=False)
-    source.index = pd.RangeIndex(1, len(df) + 1)
+    # An unnamed temporary index would expose a spurious ilevel_0.
+    position = "_copairs_position"
+    while position in combined_query:
+        position = "_" + position
+    source.index = pd.RangeIndex(1, len(df) + 1, name=position)
     labels = {}
     if "index" in combined_query and "index" not in df.columns:
         labels["index"] = df.index.to_series(index=source.index)
