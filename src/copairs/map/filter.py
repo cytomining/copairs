@@ -315,8 +315,11 @@ def apply_filters(df: pd.DataFrame, query_list: List[str]) -> pd.DataFrame:
 
 def _filter_positions(df: pd.DataFrame, query_list: list[str]) -> np.ndarray:
     combined_query = " & ".join(f"({query})" for query in query_list)
+    # Duplicate labels can hide a reordering. Evaluate against unique row
+    # positions in that case, without changing the metadata returned.
+    source = df if df.index.is_unique else df.reset_index(drop=True)
     try:
-        mask = df.eval(combined_query)
+        mask = source.eval(combined_query)
     except (NameError, SyntaxError, TypeError, ValueError, NotImplementedError) as e:
         raise ValueError(
             f"Invalid combined query expression: {combined_query}. Error: {e}"
@@ -325,6 +328,8 @@ def _filter_positions(df: pd.DataFrame, query_list: list[str]) -> np.ndarray:
         raise ValueError(
             f"Query must select rows with a boolean mask: {combined_query}"
         )
+    if not mask.index.equals(source.index):
+        raise ValueError(f"Query must preserve row order and length: {combined_query}")
     keep = np.flatnonzero(mask.to_numpy(dtype=bool, na_value=False))
     if not len(keep):
         raise ValueError(
