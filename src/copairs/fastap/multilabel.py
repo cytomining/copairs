@@ -96,11 +96,12 @@ def multilabel_pairs(dframe, multilabel_col):
     if members is None:
         return None
     keys, ptr, rows = members
-    sizes = map(int, np.diff(ptr))
+    counts = np.diff(ptr)
+    sizes = map(int, counts)
     if sum(size * (size - 1) // 2 for size in sizes) > _MAX_INDEXED_LABEL_PAIRS:
         return None
     pairs, label = _label_pairs(ptr, rows)
-    return keys, pairs, label, np.diff(ptr)
+    return keys, pairs, label, counts
 
 
 def _monolabel_keys(dframe, sameby, diffby):

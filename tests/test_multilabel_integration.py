@@ -12,6 +12,7 @@ from copairs.map import (
     mean_average_precision_hierarchical,
 )
 from copairs.nulls import permutation
+from tests.helpers import ML_SPEC
 from copairs.map.multilabel import average_precision
 from copairs.map.average_precision import attached_pairs
 
@@ -208,11 +209,8 @@ def test_holder_counts_follow_sql_label_types():
     ap = average_precision(
         meta,
         np.repeat(np.eye(2), 2, axis=0),
-        ["target"],
-        [],
-        [],
-        ["target"],
-        "target",
+        **ML_SPEC,
+        multilabel_col="target",
         progress_bar=False,
     )
     assert len(get_map_pvalue(ap, ["target"], 0, progress_bar=False)) == 2
@@ -222,7 +220,7 @@ def test_boolean_holder_counts():
     """Boolean keys select labels, not positions in the count table."""
     meta = pd.DataFrame({"target": [[True], [True], [False], [False], [False]]})
     ap = average_precision(
-        meta, np.eye(5), ["target"], [], [], ["target"], "target", progress_bar=False
+        meta, np.eye(5), **ML_SPEC, multilabel_col="target", progress_bar=False
     )
     assert len(get_map_pvalue(ap, ["target"], 0, progress_bar=False)) == 2
 
@@ -234,11 +232,8 @@ def test_indexed_holders_keep_numpy_labels():
     ap = average_precision(
         meta,
         np.eye(5),
-        ["target"],
-        [],
-        [],
-        ["target"],
-        "target",
+        **ML_SPEC,
+        multilabel_col="target",
         backend="numba",
         progress_bar=False,
     )
