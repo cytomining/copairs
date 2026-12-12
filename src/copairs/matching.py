@@ -865,7 +865,7 @@ def _multilabel_matcher(dframe, multilabel_col: str, fastap=None):
     from one inverted label index built here, where the input allows it (see
     :func:`find_pairs_multilabel`), and uses SQL otherwise.
     """
-    found = None
+    found = counts = None
     if (
         fastap is not None
         and isinstance(dframe, pd.DataFrame)
@@ -874,7 +874,12 @@ def _multilabel_matcher(dframe, multilabel_col: str, fastap=None):
         _dataframe_row_ids(dframe.index)
         labels = _as_label_lists(dframe[multilabel_col])
         dframe = dframe.assign(**{multilabel_col: labels})
-        found = fastap.multilabel.multilabel_pairs(dframe, multilabel_col)
+        index = fastap.multilabel.multilabel_pairs(
+            dframe, multilabel_col, with_counts=True
+        )
+        if index is not None:
+            found, sizes = index
+            counts = (found[0], sizes)
 
     def find(sameby, diffby):
         sameby, diffby = _validate(sameby, diffby)
@@ -899,7 +904,6 @@ def _multilabel_matcher(dframe, multilabel_col: str, fastap=None):
             dframe, sameby, diffby, multilabel_col, found
         )
 
-    counts = None if found is None else (found[0], found[3])
     return find, counts
 
 
