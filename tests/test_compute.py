@@ -115,6 +115,29 @@ def test_cosine():
     assert np.allclose(cosine_gt, cosine)
 
 
+@pytest.mark.parametrize("metric", ["euclidean", "manhattan", "chebyshev"])
+@pytest.mark.parametrize("dtype", [np.uint8, np.int8, np.int64, np.uint64])
+def test_integer_distances(metric, dtype):
+    """Preserve both the full integer span and adjacent values at either end."""
+    lo, hi = np.iinfo(dtype).min, np.iinfo(dtype).max
+    left = np.array([[lo, hi], [hi, lo]], dtype=dtype)
+    right = np.array([[hi, lo], [hi - 1, lo + 1]], dtype=dtype)
+    scale = {"euclidean": np.sqrt(2), "manhattan": 2, "chebyshev": 1}[metric]
+    expected = [1 / (1 + scale * (hi - lo)), 1 / (1 + scale)]
+    similarity = compute.pairwise_similarity_fn(metric)
+    np.testing.assert_allclose(similarity(left, right), expected)
+    np.testing.assert_allclose(similarity(right, left), expected)
+
+
+def test_integer_distance_mixed_signs():
+    """Mixed signed and unsigned values may span more than a uint64."""
+    left = np.array([[-(2**63)], [2**63 - 1]], dtype=np.int64)
+    right = np.array([[2**64 - 1], [2**63]], dtype=np.uint64)
+    expected = [1 / (2**64 + 2**63), 0.5]
+    np.testing.assert_allclose(compute.pairwise_manhattan(left, right), expected)
+    np.testing.assert_allclose(compute.pairwise_manhattan(right, left), expected)
+
+
 def test_euclidean():
     """Test euclidean similarity computation."""
     n_samples = 10

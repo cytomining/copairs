@@ -3,21 +3,32 @@
 import numpy as np
 
 
+def row_differences(left: np.ndarray, right: np.ndarray) -> np.ndarray:
+    """Subtract paired features without integer wraparound or loss of small gaps."""
+    if left.dtype.kind not in "iub" or right.dtype.kind not in "iub":
+        return left - right
+    if max(left.dtype.itemsize, right.dtype.itemsize) < 8:
+        return np.subtract(left, right, dtype=np.float64)
+
+    # Compute the exact magnitude modulo 2**64 before casting. Converting
+    # either operand first can make adjacent 64-bit integers indistinguishable.
+    negative = left < right
+    magnitude = np.subtract(left, right, dtype=np.uint64, casting="unsafe")
+    np.negative(magnitude, out=magnitude, where=negative)
+    shifted = magnitude.astype(np.float64)
+    np.negative(shifted, out=shifted, where=negative)
+    if {left.dtype.kind, right.dtype.kind} == {"i", "u"}:
+        # Opposite signs can span more than uint64, with no cancellation.
+        signed = left if left.dtype.kind == "i" else right
+        np.subtract(left, right, dtype=np.float64, out=shifted, where=signed < 0)
+    return shifted
+
+
 def center_rows(samples: np.ndarray) -> np.ndarray:
     """Subtract an anchor before the mean so a large offset cannot round it."""
-    if samples.dtype.kind in "iu" and samples.dtype.itemsize == 8:
-        # Compute the exact difference magnitude modulo 2**64 before casting.
-        # Subtracting as signed integers can overflow the available range.
-        anchor = samples[:, :1]
-        negative = samples < anchor
-        magnitude = np.subtract(samples, anchor, dtype=np.uint64, casting="unsafe")
-        np.negative(magnitude, out=magnitude, where=negative)
-        shifted = magnitude.astype(np.float64)
-        np.negative(shifted, out=shifted, where=negative)
-    else:
-        if samples.dtype.kind not in "fc":
-            samples = samples.astype(np.float64)
-        shifted = samples - samples[:, :1]
+    if samples.dtype.kind not in "iubfc":
+        samples = samples.astype(np.float64)
+    shifted = row_differences(samples, samples[:, :1])
     shifted -= shifted.mean(axis=1, keepdims=True)
     return shifted
 
