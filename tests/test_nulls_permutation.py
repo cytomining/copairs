@@ -1436,17 +1436,17 @@ def test_unused_cross_pool_scores():
     ap = average_precision(
         meta, feats, ["g"], [], ["p"], ["g"], distance="braycurtis", progress_bar=False
     )
+
+    def score(seed, budget):
+        return mean_average_precision(
+            ap.iloc[:6],
+            ["g"],
+            10,
+            0.05,
+            seed,
+            key_table_memory_budget=budget,
+            progress_bar=False,
+        )
+
     for seed in (1, 2, 3):
-
-        def score(budget):
-            return mean_average_precision(
-                ap.iloc[:6],
-                ["g"],
-                10,
-                0.05,
-                seed,
-                key_table_memory_budget=budget,
-                progress_bar=False,
-            )
-
-        pd.testing.assert_frame_equal(score(0), score(10_000_000))
+        pd.testing.assert_frame_equal(score(seed, 0), score(seed, 10_000_000))
