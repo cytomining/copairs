@@ -5,6 +5,7 @@ import json
 import time
 import pickle
 import inspect
+import weakref
 import itertools
 import threading
 from types import SimpleNamespace
@@ -590,36 +591,28 @@ def shared_pool_aps(n_groups=6):
     return ap[ap["ref"] < 0]
 
 
-def test_pool_memory_is_bounded(monkeypatch):
+@pytest.mark.parametrize("workers", [1, 4])
+def test_pool_memory_is_bounded(monkeypatch, workers):
     """Under POOL_BUDGET, a group with a new pool waits until others are freed."""
     ap = shared_pool_aps()
     args = (["g"], 300, 0.05, 0)
     expected = mean_average_precision(ap, *args, progress_bar=False, max_workers=1)
-    lock, alive, peak = threading.Lock(), [0], [0]
+    lock, tables = threading.Lock(), []
 
     class SlowPool(permutation._Pool):
         def __init__(self, blocks, *args):
-            with lock:
-                alive[0] += 1
-                peak[0] = max(peak[0], alive[0])
-            time.sleep(0.2)  # let other threads reach their pools
             super().__init__(blocks, *args)
-
-    release = permutation._SharedPools.release
-
-    def counted_release(self, g):
-        held = self.key[g] in self.pools
-        release(self, g)
-        if held and self.key[g] not in self.pools:
+            # A finished run may keep the table alive after _SharedPools.release.
             with lock:
-                alive[0] -= 1
+                assert all(ref() is None for ref in tables)
+                tables.append(weakref.ref(self.krr))
+            time.sleep(0.2)  # let other threads reach their pools
 
     monkeypatch.setattr(permutation, "_Pool", SlowPool)
-    monkeypatch.setattr(permutation._SharedPools, "release", counted_release)
     got = mean_average_precision(
-        ap, *args, progress_bar=False, max_workers=4, pool_memory_budget=1
+        ap, *args, progress_bar=False, max_workers=workers, pool_memory_budget=1
     )
-    assert peak[0] == 1 and alive[0] == 0  # one pool at a time, all freed
+    assert len(tables) == 3 and all(ref() is None for ref in tables)
     assert got["p_value"].tolist() == expected["p_value"].tolist()
 
 
@@ -1428,3 +1421,32 @@ def test_permutation_preserves_positional_options(func, positional, keyword_only
     assert [p.name for p in after if p.kind is p.KEYWORD_ONLY] == keyword_only
     assert len(after) == len(positional) + len(keyword_only)
     assert inspect.signature(func).parameters["backend"].default == "numpy"
+
+
+def test_unused_cross_pool_scores():
+    """The shared table also includes pairs that never share a reference pool."""
+    meta = pd.DataFrame(
+        {
+            "g": list("aabbccxy") + [f"z{i}" for i in range(10)],
+            "p": [0, 1, 0, 2, 0, 3, 1, 2] + [0] * 10,
+        }
+    )
+    feats = np.arange(1.0, 19.0)[:, None]
+    feats[[6, 7]] = 0  # Undefined Bray-Curtis between different plates.
+    ap = average_precision(
+        meta, feats, ["g"], [], ["p"], ["g"], distance="braycurtis", progress_bar=False
+    )
+
+    def score(seed, budget):
+        return mean_average_precision(
+            ap.iloc[:6],
+            ["g"],
+            10,
+            0.05,
+            seed,
+            key_table_memory_budget=budget,
+            progress_bar=False,
+        )
+
+    for seed in (1, 2, 3):
+        pd.testing.assert_frame_equal(score(seed, 0), score(seed, 10_000_000))

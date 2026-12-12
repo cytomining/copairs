@@ -13,7 +13,7 @@ from copairs._backend import backend_module
 from copairs.matching import UnpairedException, find_pairs
 from copairs._numba_cache import launch
 
-from .filter import _validate_angular_rows, prepare_pipeline_input
+from .filter import _FINITE_BLOCK, _validate_angular_rows, prepare_pipeline_input
 from .normalization import normalize_ap
 
 logger = logging.getLogger("copairs")
@@ -86,6 +86,27 @@ def _reset_build_lock() -> None:
 
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_reset_build_lock)
+
+
+def _check_similarities(scores, pairs, distance):
+    """Check observed scores in blocks before ranking positive or negative pairs."""
+    for start in range(0, len(scores), _FINITE_BLOCK):
+        finite = np.isfinite(scores[start : start + _FINITE_BLOCK])
+        if not finite.all():
+            i, j = pairs[start + finite.argmin()]
+            message = (
+                f"distance={distance!r} returned non-finite similarities "
+                f"for profile pair ({i}, {j})"
+            )
+            if (
+                isinstance(distance, str)
+                and distance in compute.BATCH_DEPENDENT_METRICS
+            ):
+                message += (
+                    ". Check for zero variance or singular covariance in this "
+                    "batch. SciPy estimates the scale separately for each batch."
+                )
+            raise ValueError(message)
 
 
 class _FeatureSimilarity:
@@ -174,8 +195,19 @@ def similarity_fns(
     )
     fn = generic if fastap is None else fastap.similarity_fn(feats, distance, generic)
     kernel_backend = None if fn is generic else backend
+    if fn is generic:
+        batch_size = compute.check_batch_size(batch_size)
     device_id = fastap.cp.cuda.Device().id if kernel_backend == "cuda" else None
-    return fn, _FeatureSimilarity(
+
+    def checked(features, pairs, size):
+        scores = fn(features, pairs, size)
+        _check_similarities(scores, pairs, distance)
+        return scores
+
+    # CUDA kernels keep scores on device. SciPy and user metrics always
+    # take the host path, including when a CUDA backend is selected.
+    ap_fn = fn if kernel_backend == "cuda" else checked
+    return ap_fn, _FeatureSimilarity(
         feats, distance, batch_size, kernel_backend, device_id
     )
 

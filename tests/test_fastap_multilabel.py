@@ -301,9 +301,9 @@ def test_multilabel_ap_builds_label_index_once(monkeypatch):
     calls = []
     build = fastap.multilabel.multilabel_pairs
 
-    def counted(*args):
+    def counted(*args, **kwargs):
         calls.append(args)
-        return build(*args)
+        return build(*args, **kwargs)
 
     monkeypatch.setattr(fastap.multilabel, "multilabel_pairs", counted)
     dframe, feats = consistency_input()
@@ -316,3 +316,12 @@ def test_multilabel_ap_builds_label_index_once(monkeypatch):
         backend="numba",
     )
     assert len(calls) == 1
+
+
+def test_multilabel_pairs_returns_three_arrays():
+    """Existing label index callers unpack keys, profile pairs and pair labels."""
+    meta = pd.DataFrame({"labels": [["a"], ["a"], ["b"]]})
+    keys, pairs, label = fastap.multilabel.multilabel_pairs(meta, "labels")
+    np.testing.assert_array_equal(keys, ["a", "b"])
+    np.testing.assert_array_equal(pairs, [[0, 1]])
+    np.testing.assert_array_equal(label, [0])

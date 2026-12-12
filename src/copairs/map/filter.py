@@ -315,8 +315,24 @@ def apply_filters(df: pd.DataFrame, query_list: List[str]) -> pd.DataFrame:
 
 def _filter_positions(df: pd.DataFrame, query_list: list[str]) -> np.ndarray:
     combined_query = " & ".join(f"({query})" for query in query_list)
+    # A sort can discard its index, or duplicate labels can hide a reorder.
+    # Evaluate against unique, non-default positions while leaving index
+    # references in the expression bound to the original labels.
+    source = df.copy(deep=False)
+    # An unnamed temporary index would expose a spurious ilevel_0.
+    position = "_copairs_position"
+    while position in combined_query:
+        position = "_" + position
+    source.index = pd.RangeIndex(1, len(df) + 1, name=position)
+    labels = {}
+    if "index" in combined_query and "index" not in df.columns:
+        labels["index"] = df.index.to_series(index=source.index)
+    for level, name in enumerate(df.index.names):
+        key = f"ilevel_{level}" if name is None else str(name)
+        if key in combined_query and key not in df.columns:
+            labels[key] = df.index.get_level_values(level).to_series(index=source.index)
     try:
-        mask = df.eval(combined_query)
+        mask = source.eval(combined_query, resolvers=[labels])
     except (NameError, SyntaxError, TypeError, ValueError, NotImplementedError) as e:
         raise ValueError(
             f"Invalid combined query expression: {combined_query}. Error: {e}"
@@ -325,6 +341,8 @@ def _filter_positions(df: pd.DataFrame, query_list: list[str]) -> np.ndarray:
         raise ValueError(
             f"Query must select rows with a boolean mask: {combined_query}"
         )
+    if not mask.index.equals(source.index):
+        raise ValueError(f"Query must preserve row order and length: {combined_query}")
     keep = np.flatnonzero(mask.to_numpy(dtype=bool, na_value=False))
     if not len(keep):
         raise ValueError(

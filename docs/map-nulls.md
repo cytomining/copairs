@@ -90,11 +90,18 @@ See [AP null sampling](ap-null-sampling.md) for seeds and backends.
 ## Multilabel component permutation
 
 `map.multilabel.average_precision` attaches a pair dictionary with additional
-profile/label mappings (`"profile"`, `"row_key"`, `"keys"`, `"label_col"`) and a
+profile/label mappings (`"profile"`, `"row_key"`, `"keys"`, `"label_col"`),
+per-label profile counts (`"holder_counts"`) and a
 lazy `"_lone"` pair function. The `"label_col"` entry selects the multilabel
 permutation path. Each AP row represents one (source profile, label) pair.
 Group by the label column. Positive pairs index expanded AP rows. Negatives index
 source profiles. Joint sampling uses the attached positive AP-row graph.
+
+Include every profile holding each tested label after metadata filtering.
+If a holder has no positive partner for that label, its AP row is absent.
+Copairs checks each group's size against the distinct profile count for
+that label and rejects incomplete groups. You can still test other complete
+labels or use `null="joint"` or `null="copied"` for the available AP rows.
 
 For multilabel permutation, pools are connected components of the original
 negative-pair graph. A draw keeps the tested label's member count in each

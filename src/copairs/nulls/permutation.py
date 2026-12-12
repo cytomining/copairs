@@ -1326,7 +1326,8 @@ def _schedule(ex, workers, keys, build, nbytes, start, null_size, pool_memory_bu
             else:
                 done = runs[g][1].add(first, result)
             if done:
-                _, hits = runs.pop(g)
+                # Keep only the counts so the next pool can reuse this memory.
+                hits = runs.pop(g)[1]
                 pools.release(g)
                 active -= 1
                 yield g, hits.pvalue()
@@ -1736,6 +1737,8 @@ def _label_layouts(
     order, ptr = _segments(comp, n_prof)
     comp_profiles = {int(c): order[ptr[c] : ptr[c + 1]] for c in np.unique(comp)}
     labels = np.asarray(pairs["keys"]).tolist()
+    # Explicit pair dictionaries may lack source profile counts.
+    holder_counts = pairs.get("holder_counts")
     n_keys = len(labels)
     pos_segments = _segments(pos_key, n_keys)
     lone_segments = _segments(lone_key, n_keys)
@@ -1761,6 +1764,13 @@ def _label_layouts(
         local[members] = np.arange(n)
         edges = _local_pairs(pos, pos_segments, key, local, label)
         lone_edges = _local_pairs(lone, lone_segments, key, local, label)
+        if holder_counts is not None and n != holder_counts[key]:
+            raise ValueError(
+                f"group {label!r}: multilabel permutation needs all "
+                f"{holder_counts[key]} profiles holding the label, but only "
+                f"{n} have AP rows in the group. Check the positive pairing "
+                "rules or pass null='joint' or null='copied'"
+            )
         local[members] = -1
         degree = np.bincount(edges.ravel(), minlength=n)
         n_neg = nbr_ptr[members + 1] - nbr_ptr[members]

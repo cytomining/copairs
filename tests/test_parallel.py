@@ -89,3 +89,35 @@ def test_public_ap_workers_preserve_scores(pools, multi):
         result.attrs.clear()
         results.append(result)
     pd.testing.assert_frame_equal(*results, check_exact=True)
+
+
+@pytest.mark.parametrize("size", [-1, 0, True, 1.5])
+def test_invalid_similarity_batch_size(size):
+    """A skipped batch must never return uninitialized scores."""
+    fn = compute.get_similarity_fn("euclidean", progress_bar=False)
+    feats = np.array([[0.0], [1.0]])
+    pairs = np.array([[0, 1]])
+    np.testing.assert_array_equal(fn(feats, pairs, np.int64(1)), [0.5])
+    with pytest.raises(ValueError, match="batch_size"):
+        fn(feats, pairs, size)
+
+
+@pytest.mark.parametrize("multi", [False, True])
+def test_public_ap_validates_batch_size(multi):
+    """Reject an invalid step before constructing a batched null callback."""
+    labels = list("aabb")
+    fn = multilabel.average_precision if multi else average_precision
+    if multi:
+        labels = [[label] for label in labels]
+    extra = {"multilabel_col": "group"} if multi else {}
+    with pytest.raises(ValueError, match="batch_size"):
+        fn(
+            pd.DataFrame({"group": labels}),
+            np.eye(4),
+            ["group"],
+            [],
+            [],
+            ["group"],
+            batch_size=-1,
+            **extra,
+        )

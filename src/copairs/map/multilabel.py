@@ -12,6 +12,7 @@ from copairs._backend import kernels, backend_module
 from copairs.matching import (
     UnpairedException,
     _unique_pairs,
+    _matching_source,
     _multilabel_matcher,
     find_pairs_multilabel,
 )
@@ -124,14 +125,16 @@ def average_precision(
     are positive AP-row and negative source-profile pairs; ``"similarity"``
     maps source-profile pairs to similarities. ``"profile"`` and ``"row_key"``
     map AP rows to source profiles and labels in ``"keys"``; ``"label_col"``
-    names the label column and selects multilabel permutation. ``"_lone"``
+    names the label column and selects multilabel permutation.
+    ``"holder_counts"`` counts source profiles per key, including those
+    without a positive pair for that label. ``"_lone"``
     is a lazy function returning pairs sharing only one label (or None for
     unsupported negative rules). These entries keep ``feats``, every
     positive and negative pair (8 bytes per pair) and each AP row's profile
     and label (12 bytes per row) alive with the frame, whichever null is
     used; drop them with ``frame.attrs.pop("copairs_pairs")``. Preserve the
     original index, matching pairs and all holders of each tested label;
-    validation checks structure, not source identity or label completeness.
+    validation checks holder counts but cannot establish source identity.
     Filter whole labels or recompute AP. Copies share features and pair/mapping
     arrays; keep them unchanged between AP and mAP testing. Saved tables contain
     results only; later permutation testing needs the original pair dictionary
@@ -178,7 +181,7 @@ def average_precision(
     logger.info("Indexing metadata...")
 
     # One label index, under Numba, for both positive and negative pairs
-    find_pairs = _multilabel_matcher(meta, multilabel_col, cpu)
+    find_pairs, indexed_counts = _multilabel_matcher(meta, multilabel_col, cpu)
 
     logger.info("Finding positive pairs...")
     pos_pairs, keys, pos_counts = find_pairs(pos_sameby, pos_diffby)
@@ -276,6 +279,9 @@ def average_precision(
         else:
             cols = list(dict.fromkeys([multilabel_col, *sameby, *other]))
             lone = partial(_lone_pairs, meta[cols], multilabel_col, sameby, other, keys)
+    # Holders without a positive partner may also share a second label
+    # with every other holder, leaving them absent from both edge lists.
+    holder_counts = _holder_counts(meta, multilabel_col, keys, indexed_counts)
     meta = meta.drop(columns=[multilabel_col, *_AP_RESULT_COLUMNS], errors="ignore")
     # Present each profile's labels together without renumbering the AP rows.
     order = np.argsort(profile, kind="stable")
@@ -291,6 +297,7 @@ def average_precision(
         "row_key": row_key,
         "label_col": multilabel_col,
         "keys": np.asarray(keys),
+        "holder_counts": holder_counts,
         "_lone": lone,
     }
     attach_pairs(results, pairs)
@@ -313,6 +320,25 @@ def _row_pairs(pairs, counts, profile, row_key):
     key = np.repeat(np.arange(len(counts), dtype=np.int64), counts)
     rows = np.searchsorted(words, key[:, None] * n + pairs.astype(np.int64))
     return rows.astype(np.uint32 if len(profile) < 2**32 else np.int64)
+
+
+def _holder_counts(meta, column, keys, indexed_counts):
+    """Count each label once per profile using the matching backend's keys."""
+    if indexed_counts is not None:
+        labels, counts = indexed_counts
+    else:
+        with _matching_source(meta, [column], column) as (source, _, aliases):
+            result = (
+                source.select(f"unnest(list_distinct({aliases[column]})) AS item")
+                .aggregate("item, count(*) AS n", "item")
+                .fetchnumpy()
+            )
+        labels, counts = result["item"], result["n"]
+    # Boolean labels are keys, not a selection mask.
+    positions = pd.Index(labels).get_indexer(keys)
+    if (positions < 0).any():
+        raise ValueError("Unable to match all AP labels to source profiles")
+    return counts[positions]
 
 
 def _lone_pairs(meta, multilabel_col, neg_sameby, other, keys):

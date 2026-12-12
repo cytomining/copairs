@@ -83,8 +83,11 @@ def _in_sorted(keys, sorted_keys):
     return sorted_keys[loc] == keys
 
 
-def multilabel_pairs(dframe, multilabel_col):
+def multilabel_pairs(dframe, multilabel_col, *, with_counts=False):
     """``(keys, pairs, label)`` of rows sharing each label, or None for SQL.
+
+    With ``with_counts=True``, return the triple and the holder counts
+    in key order when the index can be built.
 
     Pairs are grouped by label (see :func:`_label_pairs`). A dense index can
     generate many more pairs than the matching rules need. Use SQL before
@@ -96,11 +99,13 @@ def multilabel_pairs(dframe, multilabel_col):
     if members is None:
         return None
     keys, ptr, rows = members
-    sizes = map(int, np.diff(ptr))
+    counts = np.diff(ptr)
+    sizes = map(int, counts)
     if sum(size * (size - 1) // 2 for size in sizes) > _MAX_INDEXED_LABEL_PAIRS:
         return None
     pairs, label = _label_pairs(ptr, rows)
-    return keys, pairs, label
+    found = keys, pairs, label
+    return (found, counts) if with_counts else found
 
 
 def _monolabel_keys(dframe, sameby, diffby):

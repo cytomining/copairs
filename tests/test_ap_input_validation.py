@@ -10,9 +10,11 @@ from copairs._backend import backend_module
 from copairs.map.multilabel import average_precision as multilabel_average_precision
 
 
-def run_ap(feats, multilabel, distance, backend):
+def run_ap(feats, multilabel, distance, backend, **kwargs):
     """Score two replicated groups with the selected AP entry point."""
-    common = dict(distance=distance, progress_bar=False, backend=backend, max_workers=1)
+    common = dict(
+        distance=distance, progress_bar=False, backend=backend, max_workers=1, **kwargs
+    )
     if multilabel:
         meta = pd.DataFrame({"label": [["a"], ["a"], ["b"], ["b"]]})
         return multilabel_average_precision(
@@ -214,3 +216,54 @@ def test_direct_angular_similarity_accepts_empty_feature_axis(
     """Low-level callers retain their empty-vector behavior."""
     result = angular_similarity(np.empty((2, 0)), metric, backend)
     np.testing.assert_array_equal(result, [expected, expected])
+
+
+@pytest.mark.parametrize("multilabel", [False, True])
+def test_undefined_metric_scores(multilabel):
+    """A constant feature makes standardized Euclidean distances undefined."""
+    feats = np.array([[0.0, 1], [1, 1], [0, 1], [1, 1]])
+    valid = run_ap(feats[:, :1], multilabel, "seuclidean", "numpy")
+    assert valid.average_precision.notna().all()
+    with pytest.raises(ValueError, match="non-finite similarities"):
+        run_ap(feats, multilabel, "seuclidean", "numpy")
+
+
+@pytest.mark.parametrize("multilabel", [False, True])
+def test_nonfinite_negative_scores(multilabel):
+    """A custom metric can fail on negative pairs only."""
+    feats = np.array([[0.0], [0], [1], [1]])
+
+    def similarity(x, y):
+        return np.where(x[:, 0] == y[:, 0], 1.0, np.inf)
+
+    with pytest.raises(ValueError, match=r"non-finite similarities for profile pair"):
+        run_ap(feats, multilabel, similarity, "numpy")
+
+
+def test_degenerate_similarity_batch_reports_scale():
+    """Even a globally variable feature can be constant within a batch."""
+    meta = pd.DataFrame({"g": list("aabbcc")})
+    feats = np.array([[0, 1], [1, 1], [2, 3], [3, 5], [4, 7], [5, 7]])
+    with pytest.raises(ValueError, match="seuclidean.*variance.*batch"):
+        average_precision(
+            meta,
+            feats,
+            ["g"],
+            [],
+            [],
+            ["g"],
+            batch_size=1,
+            distance="seuclidean",
+            progress_bar=False,
+        )
+
+
+@pytest.mark.parametrize("multilabel", [False, True])
+def test_kernel_ignores_unused_batch_size(multilabel):
+    """Only a NumPy fallback needs the batch size."""
+    pytest.importorskip("numba")
+    feats = np.eye(4)
+    ap = run_ap(feats, multilabel, "cosine", "numba", batch_size=None)
+    assert ap.average_precision.notna().all()
+    with pytest.raises(ValueError, match="batch_size"):
+        run_ap(feats, multilabel, "jaccard", "numba", batch_size=None)

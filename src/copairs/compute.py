@@ -9,12 +9,13 @@ from scipy.spatial.distance import _METRICS_NAMES as SCIPY_METRICS_NAMES
 from scipy.spatial.distance import cdist
 
 from copairs import nulls
-from copairs._angular import unit_rows, center_rows, rescaled_unit_rows
+from copairs._angular import unit_rows, center_rows, row_differences, rescaled_unit_rows
 from copairs._parallel import available_cpu_count
 from copairs.nulls.common import (
     resolve_seed,
     score_vector,
     check_null_size,
+    check_batch_size,
     check_max_workers,
 )
 from copairs.nulls.backend import check_backend, resolve_backend
@@ -104,6 +105,7 @@ def batch_processing(
     max_workers = check_max_workers(max_workers)
 
     def batched_fn(feats: np.ndarray, pair_ix: np.ndarray, batch_size: int):
+        batch_size = check_batch_size(batch_size)
         # Total number of pairs to process
         num_pairs = len(pair_ix)
 
@@ -229,7 +231,9 @@ def pairwise_euclidean(x_sample: np.ndarray, y_sample: np.ndarray) -> np.ndarray
         A 1D array of inverse Euclidean distance scores (scaled to range 0-1).
     """
     # Compute Euclidean distance and scale to a range of 0 to 1
-    e_dist = np.sqrt(np.sum((x_sample - y_sample) ** 2, axis=1))
+    delta = row_differences(x_sample, y_sample)
+    np.square(delta, out=delta)
+    e_dist = np.sqrt(np.sum(delta, axis=1))
     return 1 / (1 + e_dist)
 
 
@@ -248,7 +252,8 @@ def pairwise_manhattan(x_sample: np.ndarray, y_sample: np.ndarray) -> np.ndarray
     np.ndarray
         A 1D array of inverse Manhattan distance scores (scaled to range 0-1).
     """
-    m_dist = np.sum(np.abs(x_sample - y_sample), axis=1)
+    delta = row_differences(x_sample, y_sample)
+    m_dist = np.sum(np.abs(delta, out=delta.real), axis=1)
     return 1 / (1 + m_dist)
 
 
@@ -267,7 +272,8 @@ def pairwise_chebyshev(x_sample: np.ndarray, y_sample: np.ndarray) -> np.ndarray
     np.ndarray
         A 1D array of inverse Chebyshev distance scores (scaled to range 0-1).
     """
-    c_dist = np.max(np.abs(x_sample - y_sample), axis=1)
+    delta = row_differences(x_sample, y_sample)
+    c_dist = np.max(np.abs(delta, out=delta.real), axis=1)
     return 1 / (1 + c_dist)
 
 

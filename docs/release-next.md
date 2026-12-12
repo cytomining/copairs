@@ -48,3 +48,9 @@ A rule query can use one metadata column per predicate. Expressions such as
 `a == b`, `a in b`, `a + b > 1`, and `(a & b) == 0` raise `ValueError`.
 Clauses joined by `and`, `or`, `&` or `|` can name different columns.
 A column can appear in a query and as a plain match column.
+
+Both AP entry points reject non-finite similarity scores before ranking
+observed pairs on the CPU. SciPy estimates the scale for `seuclidean` and
+`mahalanobis` separately in each batch. Even a globally variable feature
+can have zero variance in a small batch. For a fixed scale, pass a callable
+that uses the same variance or inverse covariance for every pair.

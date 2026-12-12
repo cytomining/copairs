@@ -129,8 +129,11 @@ def get_map_pvalue(
         ``pairs=`` or another null. The joint null takes its positive pairs
         from ``pairs`` too, or from the attached pairs (see ``pos_pairs``).
         Multilabel dictionaries also carry ``"label_col"``, ``"profile"``,
-        ``"row_key"``, ``"keys"`` and the lazy ``"_lone"`` pair function;
-        ``"label_col"`` selects the multilabel permutation path.
+        ``"row_key"``, ``"keys"``, ``"holder_counts"`` and the lazy ``"_lone"``
+        pair function. The ``"label_col"`` entry selects multilabel permutation.
+        Copairs compares group sizes to the source profile counts in
+        ``"holder_counts"``. For supplied dictionaries without these counts,
+        it can check only the available pair and profile mappings.
         Explicit pairs override attachments. Keep the original index, matching
         pairs and complete tested groups/labels; validation checks structure,
         not source identity or group completeness. Recompute AP when removing
