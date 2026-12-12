@@ -225,3 +225,21 @@ def test_boolean_holder_counts():
         meta, np.eye(5), ["target"], [], [], ["target"], "target", progress_bar=False
     )
     assert len(get_map_pvalue(ap, ["target"], 0, progress_bar=False)) == 2
+
+
+def test_indexed_holders_keep_numpy_labels():
+    """Indexed label lists can contain NumPy scalars unsupported by SQL."""
+    pytest.importorskip("numba")
+    meta = pd.DataFrame({"target": [[np.int64(i)] for i in [1, 1, 2, 2, 3]]})
+    ap = average_precision(
+        meta,
+        np.eye(5),
+        ["target"],
+        [],
+        [],
+        ["target"],
+        "target",
+        backend="numba",
+        progress_bar=False,
+    )
+    np.testing.assert_array_equal(attached_pairs(ap)["holder_counts"], [2, 2])

@@ -182,7 +182,7 @@ def average_precision(
     logger.info("Indexing metadata...")
 
     # One label index, under Numba, for both positive and negative pairs
-    find_pairs = _multilabel_matcher(meta, multilabel_col, cpu)
+    find_pairs, indexed_counts = _multilabel_matcher(meta, multilabel_col, cpu)
 
     logger.info("Finding positive pairs...")
     pos_pairs, keys, pos_counts = find_pairs(pos_sameby, pos_diffby)
@@ -282,7 +282,7 @@ def average_precision(
             lone = partial(_lone_pairs, meta[cols], multilabel_col, sameby, other, keys)
     # Holders without a positive partner may also share a second label
     # with every other holder, leaving them absent from both edge lists.
-    holder_counts = _holder_counts(meta, multilabel_col, keys)
+    holder_counts = _holder_counts(meta, multilabel_col, keys, indexed_counts)
     meta = meta.drop(columns=[multilabel_col, *_AP_RESULT_COLUMNS], errors="ignore")
     # Present each profile's labels together without renumbering the AP rows.
     order = np.argsort(profile, kind="stable")
@@ -323,19 +323,23 @@ def _row_pairs(pairs, counts, profile, row_key):
     return rows.astype(np.uint32 if len(profile) < 2**32 else np.int64)
 
 
-def _holder_counts(meta, column, keys):
-    """Count each label once per profile, with the same SQL coercions as matching."""
-    with _matching_source(meta, [column], column) as (source, _, aliases):
-        counts = (
-            source.select(f"unnest(list_distinct({aliases[column]})) AS item")
-            .aggregate("item, count(*) AS n", "item")
-            .fetchnumpy()
-        )
+def _holder_counts(meta, column, keys, indexed_counts):
+    """Count each label once per profile using the matching backend's keys."""
+    if indexed_counts is not None:
+        labels, counts = indexed_counts
+    else:
+        with _matching_source(meta, [column], column) as (source, _, aliases):
+            result = (
+                source.select(f"unnest(list_distinct({aliases[column]})) AS item")
+                .aggregate("item, count(*) AS n", "item")
+                .fetchnumpy()
+            )
+        labels, counts = result["item"], result["n"]
     # Boolean labels are keys, not a selection mask.
-    positions = pd.Index(counts["item"]).get_indexer(keys)
+    positions = pd.Index(labels).get_indexer(keys)
     if (positions < 0).any():
         raise ValueError("Unable to match all AP labels to source profiles")
-    return counts["n"][positions]
+    return counts[positions]
 
 
 def _lone_pairs(meta, multilabel_col, neg_sameby, other, keys):

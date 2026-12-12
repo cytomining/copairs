@@ -854,12 +854,12 @@ def find_pairs_multilabel(
     Comparisons require a known value on both rows. An empty label list is a
     known set of labels. Missing elements in a present list are ignored.
     """
-    find = _multilabel_matcher(dframe, multilabel_col, kernels("ap_cpu", backend))
+    find, _ = _multilabel_matcher(dframe, multilabel_col, kernels("ap_cpu", backend))
     return find(sameby, diffby)
 
 
 def _multilabel_matcher(dframe, multilabel_col: str, fastap=None):
-    """Return ``find(sameby, diffby)``, :func:`find_pairs_multilabel` on ``dframe``.
+    """Return the pair finder and indexed label counts, or None for SQL counts.
 
     Given ``fastap`` (:mod:`copairs.fastap`), every call takes its pairs
     from one inverted label index built here, where the input allows it (see
@@ -899,7 +899,8 @@ def _multilabel_matcher(dframe, multilabel_col: str, fastap=None):
             dframe, sameby, diffby, multilabel_col, found
         )
 
-    return find
+    counts = None if found is None else (found[0], found[3])
+    return find, counts
 
 
 def _find_pairs_multilabel_sql(

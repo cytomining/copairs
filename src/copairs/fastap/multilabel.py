@@ -84,7 +84,7 @@ def _in_sorted(keys, sorted_keys):
 
 
 def multilabel_pairs(dframe, multilabel_col):
-    """``(keys, pairs, label)`` of rows sharing each label, or None for SQL.
+    """Keys, shared pairs, pair labels and holder counts, or None for SQL.
 
     Pairs are grouped by label (see :func:`_label_pairs`). A dense index can
     generate many more pairs than the matching rules need. Use SQL before
@@ -100,7 +100,7 @@ def multilabel_pairs(dframe, multilabel_col):
     if sum(size * (size - 1) // 2 for size in sizes) > _MAX_INDEXED_LABEL_PAIRS:
         return None
     pairs, label = _label_pairs(ptr, rows)
-    return keys, pairs, label
+    return keys, pairs, label, np.diff(ptr)
 
 
 def _monolabel_keys(dframe, sameby, diffby):
@@ -167,7 +167,7 @@ def shared_label_pairs(dframe, sameby, diffby, multilabel_col, found):
     label lists differ. Returns the same pairs as the SQL implementation,
     grouped by label.
     """
-    keys, pairs, label = found
+    keys, pairs, label, _ = found
     if len(sameby) or len(diffby):
         keep = _monolabel_mask(dframe, sameby, diffby, multilabel_col, pairs)
         pairs, label = pairs[keep], label[keep]
@@ -204,7 +204,7 @@ def disjoint_label_pairs(dframe, sameby, diffby, multilabel_col, found):
 
     ``found`` is ``multilabel_pairs(dframe, multilabel_col)``.
     """
-    _, pairs, _ = found
+    _, pairs, _, _ = found
     shared = np.unique(_pair_keys(pairs))
     if not (len(sameby) or len(diffby)):
         n = len(dframe)
