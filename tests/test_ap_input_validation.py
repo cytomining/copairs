@@ -10,9 +10,11 @@ from copairs._backend import backend_module
 from copairs.map.multilabel import average_precision as multilabel_average_precision
 
 
-def run_ap(feats, multilabel, distance, backend):
+def run_ap(feats, multilabel, distance, backend, **kwargs):
     """Score two replicated groups with the selected AP entry point."""
-    common = dict(distance=distance, progress_bar=False, backend=backend, max_workers=1)
+    common = dict(
+        distance=distance, progress_bar=False, backend=backend, max_workers=1, **kwargs
+    )
     if multilabel:
         meta = pd.DataFrame({"label": [["a"], ["a"], ["b"], ["b"]]})
         return multilabel_average_precision(
@@ -254,3 +256,14 @@ def test_degenerate_similarity_batch_reports_scale():
             distance="seuclidean",
             progress_bar=False,
         )
+
+
+@pytest.mark.parametrize("multilabel", [False, True])
+def test_kernel_ignores_unused_batch_size(multilabel):
+    """Only a NumPy fallback needs the batch size."""
+    pytest.importorskip("numba")
+    feats = np.eye(4)
+    ap = run_ap(feats, multilabel, "cosine", "numba", batch_size=None)
+    assert ap.average_precision.notna().all()
+    with pytest.raises(ValueError, match="batch_size"):
+        run_ap(feats, multilabel, "jaccard", "numba", batch_size=None)

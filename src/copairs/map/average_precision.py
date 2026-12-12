@@ -195,6 +195,8 @@ def similarity_fns(
     )
     fn = generic if fastap is None else fastap.similarity_fn(feats, distance, generic)
     kernel_backend = None if fn is generic else backend
+    if fn is generic:
+        batch_size = compute.check_batch_size(batch_size)
     device_id = fastap.cp.cuda.Device().id if kernel_backend == "cuda" else None
 
     def checked(features, pairs, size):
@@ -446,7 +448,6 @@ def average_precision(
     may involve one column and constants; comparing two columns raises a
     ``ValueError``. Copairs combines filters from all four rules with AND.
     """
-    batch_size = compute.check_batch_size(batch_size)
     fastap = backend_module(backend)
 
     meta, feats, rules = prepare_pipeline_input(

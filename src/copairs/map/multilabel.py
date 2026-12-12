@@ -164,7 +164,6 @@ def average_precision(
     --------
     copairs.map.average_precision : Average precision without multilabel support.
     """
-    batch_size = compute.check_batch_size(batch_size)
     fastap = backend_module(backend)
     cpu = kernels("ap_cpu", backend)  # matching and APs, on the CPU under cuda
 

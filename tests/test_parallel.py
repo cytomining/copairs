@@ -104,7 +104,7 @@ def test_invalid_similarity_batch_size(size):
 
 @pytest.mark.parametrize("multi", [False, True])
 def test_public_ap_validates_batch_size(multi):
-    """Reject an invalid step before matching or constructing a null callback."""
+    """Reject an invalid step before constructing a batched null callback."""
     labels = list("aabb")
     fn = multilabel.average_precision if multi else average_precision
     if multi:
