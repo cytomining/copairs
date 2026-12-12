@@ -236,3 +236,13 @@ def test_query_duplicate_index_preserves_labels():
         meta, np.eye(4), ["plate > 0 and index == 1"]
     )
     np.testing.assert_array_equal(selected, np.eye(4)[2:])
+
+
+def test_query_preserves_unnamed_index_levels():
+    """Pandas exposes unnamed levels through ilevel_N."""
+    meta = pd.DataFrame(
+        {"plate": [1, 2, 3]},
+        index=pd.MultiIndex.from_tuples([(4, "x"), (6, "y"), (8, "x")]),
+    )
+    selected = map_filter.apply_filters(meta, ["ilevel_0 > 5", "ilevel_1 == 'y'"])
+    pd.testing.assert_frame_equal(selected, meta.iloc[[1]])

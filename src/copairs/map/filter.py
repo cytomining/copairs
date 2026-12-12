@@ -321,11 +321,12 @@ def _filter_positions(df: pd.DataFrame, query_list: list[str]) -> np.ndarray:
     source = df.copy(deep=False)
     source.index = pd.RangeIndex(1, len(df) + 1)
     labels = {}
-    if "index" not in df.columns:
+    if "index" in combined_query and "index" not in df.columns:
         labels["index"] = df.index.to_series(index=source.index)
-    for name in df.index.names:
-        if name is not None and name not in df.columns:
-            labels[name] = df.index.get_level_values(name).to_series(index=source.index)
+    for level, name in enumerate(df.index.names):
+        key = f"ilevel_{level}" if name is None else str(name)
+        if key in combined_query and key not in df.columns:
+            labels[key] = df.index.get_level_values(level).to_series(index=source.index)
     try:
         mask = source.eval(combined_query, resolvers=[labels])
     except (NameError, SyntaxError, TypeError, ValueError, NotImplementedError) as e:
