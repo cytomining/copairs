@@ -13,7 +13,7 @@ from copairs._backend import backend_module
 from copairs.matching import UnpairedException, find_pairs
 from copairs._numba_cache import launch
 
-from .filter import _validate_angular_rows, prepare_pipeline_input
+from .filter import _FINITE_BLOCK, _validate_angular_rows, prepare_pipeline_input
 from .normalization import normalize_ap
 
 logger = logging.getLogger("copairs")
@@ -90,9 +90,8 @@ if hasattr(os, "register_at_fork"):
 
 def _check_similarities(scores, pairs, distance):
     """Check observed scores in blocks before ranking positive or negative pairs."""
-    block = 1 << 20
-    for start in range(0, len(scores), block):
-        finite = np.isfinite(scores[start : start + block])
+    for start in range(0, len(scores), _FINITE_BLOCK):
+        finite = np.isfinite(scores[start : start + _FINITE_BLOCK])
         if not finite.all():
             i, j = pairs[start + finite.argmin()]
             raise ValueError(
@@ -196,7 +195,8 @@ def similarity_fns(
 
     # CUDA kernels keep scores on device. SciPy and user metrics always
     # take the host path, including when a CUDA backend is selected.
-    return fn if kernel_backend == "cuda" else checked, _FeatureSimilarity(
+    ap_fn = fn if kernel_backend == "cuda" else checked
+    return ap_fn, _FeatureSimilarity(
         feats, distance, batch_size, kernel_backend, device_id
     )
 
