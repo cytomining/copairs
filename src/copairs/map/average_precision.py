@@ -88,6 +88,22 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_reset_build_lock)
 
 
+def _check_similarities(scores, pairs, distance):
+    """Check float32 scores in blocks, ignoring unused permutation diagonals."""
+    block = 1 << 20
+    for start in range(0, len(scores), block):
+        finite = np.isfinite(scores[start : start + block])
+        if not finite.all():
+            batch = pairs[start : start + block]
+            bad = ~finite & (batch[:, 0] != batch[:, 1])
+            if bad.any():
+                i, j = batch[bad.argmax()]
+                raise ValueError(
+                    f"distance={distance!r} returned non-finite similarities "
+                    f"for profile pair ({i}, {j})"
+                )
+
+
 class _FeatureSimilarity:
     """``pairs -> similarities`` of an AP call's features, as its AP stage computed them.
 
@@ -131,6 +147,7 @@ class _FeatureSimilarity:
             out[lo : lo + len(batch)] = self._fn(
                 self.feats[batch[:, 0]], self.feats[batch[:, 1]]
             )
+        _check_similarities(out, pairs, self.distance)
         return out
 
     def _kernel_sims(self, kernels, pairs):
@@ -175,7 +192,15 @@ def similarity_fns(
     fn = generic if fastap is None else fastap.similarity_fn(feats, distance, generic)
     kernel_backend = None if fn is generic else backend
     device_id = fastap.cp.cuda.Device().id if kernel_backend == "cuda" else None
-    return fn, _FeatureSimilarity(
+
+    def checked(features, pairs, size):
+        scores = fn(features, pairs, size)
+        _check_similarities(scores, pairs, distance)
+        return scores
+
+    # CUDA kernels keep scores on device. SciPy and user metrics always
+    # take the host path, including when a CUDA backend is selected.
+    return fn if kernel_backend == "cuda" else checked, _FeatureSimilarity(
         feats, distance, batch_size, kernel_backend, device_id
     )
 

@@ -214,3 +214,25 @@ def test_direct_angular_similarity_accepts_empty_feature_axis(
     """Low-level callers retain their empty-vector behavior."""
     result = angular_similarity(np.empty((2, 0)), metric, backend)
     np.testing.assert_array_equal(result, [expected, expected])
+
+
+@pytest.mark.parametrize("multilabel", [False, True])
+def test_undefined_metric_scores(multilabel):
+    """A constant feature makes standardized Euclidean distances undefined."""
+    feats = np.array([[0.0, 1], [1, 1], [0, 1], [1, 1]])
+    valid = run_ap(feats[:, :1], multilabel, "seuclidean", "numpy")
+    assert valid.average_precision.notna().all()
+    with pytest.raises(ValueError, match="non-finite similarities"):
+        run_ap(feats, multilabel, "seuclidean", "numpy")
+
+
+@pytest.mark.parametrize("multilabel", [False, True])
+def test_nonfinite_negative_scores(multilabel):
+    """A custom metric can fail on negative pairs only."""
+    feats = np.array([[0.0], [0], [1], [1]])
+
+    def similarity(x, y):
+        return np.where(x[:, 0] == y[:, 0], 1.0, np.inf)
+
+    with pytest.raises(ValueError, match=r"non-finite similarities for profile pair"):
+        run_ap(feats, multilabel, similarity, "numpy")
