@@ -53,6 +53,7 @@ def test_expanded_row_mapping_and_joint(label_example):
         "row_key",
         "label_col",
         "keys",
+        "holder_counts",
         "_lone",
     }
     np.testing.assert_array_equal(pairs["profile"][ap.index], ap.profile)
@@ -165,3 +166,62 @@ def test_per_call_resources_and_reference_only_cap(label_example, draws, monkeyp
     )
     default = get_map_pvalue(ap, ["target"], draws, progress_bar=False)
     pd.testing.assert_frame_equal(limited, default)
+
+
+@pytest.mark.parametrize("draws", [0, 19])
+@pytest.mark.parametrize("backend", ["numpy", "numba"])
+def test_permutation_needs_holders_even_without_lone_edges(draws, backend):
+    """The third A holder shares B too, but has no same-plate A partner."""
+    if backend == "numba":
+        pytest.importorskip("numba")
+    # Check deduplication under SQL and use the inverted index under Numba.
+    d = "DD" if backend == "numpy" else "D"
+    meta = pd.DataFrame(
+        {
+            "target": [list(s) for s in ("AB", "AB", "ABC", "C", d, "D")],
+            "plate": [1, 1, 2, 2, 1, 1],
+        }
+    )
+    feats = np.repeat([[1.0, 0], [0, 1.0], [1.0, 1.0]], 2, axis=0)
+    ap = average_precision(
+        meta,
+        feats,
+        ["target", "plate"],
+        [],
+        [],
+        ["target"],
+        "target",
+        progress_bar=False,
+        backend=backend,
+    )
+    options = dict(null_size=draws, progress_bar=False)
+    assert len(get_map_pvalue(ap[ap.target == "D"], ["target"], **options)) == 1
+    a = ap[ap.target == "A"]
+    assert len(get_map_pvalue(a, ["target"], null="joint", **options)) == 1
+    with pytest.raises(ValueError, match="all 3 profiles holding"):
+        get_map_pvalue(a, ["target"], **options)
+
+
+def test_holder_counts_follow_sql_label_types():
+    """DuckDB represents mixed integer and string labels as strings."""
+    meta = pd.DataFrame({"target": [[1], [1], ["A"], ["A"]]})
+    ap = average_precision(
+        meta,
+        np.repeat(np.eye(2), 2, axis=0),
+        ["target"],
+        [],
+        [],
+        ["target"],
+        "target",
+        progress_bar=False,
+    )
+    assert len(get_map_pvalue(ap, ["target"], 0, progress_bar=False)) == 2
+
+
+def test_boolean_holder_counts():
+    """Boolean keys select labels, not positions in the count table."""
+    meta = pd.DataFrame({"target": [[True], [True], [False], [False], [False]]})
+    ap = average_precision(
+        meta, np.eye(5), ["target"], [], [], ["target"], "target", progress_bar=False
+    )
+    assert len(get_map_pvalue(ap, ["target"], 0, progress_bar=False)) == 2
