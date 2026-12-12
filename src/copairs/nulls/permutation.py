@@ -1326,7 +1326,8 @@ def _schedule(ex, workers, keys, build, nbytes, start, null_size, pool_memory_bu
             else:
                 done = runs[g][1].add(first, result)
             if done:
-                _, hits = runs.pop(g)
+                # Keep only the counts so the next pool can reuse this memory.
+                hits = runs.pop(g)[1]
                 pools.release(g)
                 active -= 1
                 yield g, hits.pvalue()
