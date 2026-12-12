@@ -1737,7 +1737,7 @@ def _label_layouts(
     order, ptr = _segments(comp, n_prof)
     comp_profiles = {int(c): order[ptr[c] : ptr[c + 1]] for c in np.unique(comp)}
     labels = np.asarray(pairs["keys"]).tolist()
-    # Older pair dictionaries support only the edge checks below.
+    # Explicit pair dictionaries may lack source profile counts.
     holder_counts = pairs.get("holder_counts")
     n_keys = len(labels)
     pos_segments = _segments(pos_key, n_keys)
