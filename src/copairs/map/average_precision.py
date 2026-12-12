@@ -94,10 +94,19 @@ def _check_similarities(scores, pairs, distance):
         finite = np.isfinite(scores[start : start + _FINITE_BLOCK])
         if not finite.all():
             i, j = pairs[start + finite.argmin()]
-            raise ValueError(
+            message = (
                 f"distance={distance!r} returned non-finite similarities "
                 f"for profile pair ({i}, {j})"
             )
+            if (
+                isinstance(distance, str)
+                and distance in compute.BATCH_DEPENDENT_METRICS
+            ):
+                message += (
+                    ". Check for zero variance or singular covariance in this "
+                    "batch. SciPy estimates the scale separately for each batch."
+                )
+            raise ValueError(message)
 
 
 class _FeatureSimilarity:

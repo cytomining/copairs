@@ -236,3 +236,21 @@ def test_nonfinite_negative_scores(multilabel):
 
     with pytest.raises(ValueError, match=r"non-finite similarities for profile pair"):
         run_ap(feats, multilabel, similarity, "numpy")
+
+
+def test_degenerate_similarity_batch_reports_scale():
+    """Even a globally variable feature can be constant within a batch."""
+    meta = pd.DataFrame({"g": list("aabbcc")})
+    feats = np.array([[0, 1], [1, 1], [2, 3], [3, 5], [4, 7], [5, 7]])
+    with pytest.raises(ValueError, match="seuclidean.*variance.*batch"):
+        average_precision(
+            meta,
+            feats,
+            ["g"],
+            [],
+            [],
+            ["g"],
+            batch_size=1,
+            distance="seuclidean",
+            progress_bar=False,
+        )
